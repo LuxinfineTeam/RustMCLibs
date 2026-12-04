@@ -22,7 +22,7 @@ public class GLFWDisplay implements DisplayImplementation {
     private static int width, height, x, y;
 
     private static final ByteBuffer mouseEventBuffer = nGetMouseEventBuffer().order(ByteOrder.nativeOrder());
-    private static final ByteBuffer keyboardEventBuffer = nGetKeyEventBuffer().order(ByteOrder.nativeOrder());
+    private static final ByteBuffer keyboardTransfer = ByteBuffer.allocateDirect(50 * Keyboard.EVENT_SIZE);
     private static final ByteBuffer mouseKeyBuffer = nGetMouseKeyBuffer();
     private static final IntBuffer mouseBuffer = nGetMouseBuffer().order(ByteOrder.nativeOrder()).asIntBuffer();
 
@@ -100,7 +100,6 @@ public class GLFWDisplay implements DisplayImplementation {
 
     public DisplayMode init() throws LWJGLException {
         assert mouseEventBuffer.capacity() == Mouse.EVENT_SIZE * 49;
-        assert keyboardEventBuffer.capacity() == Keyboard.EVENT_SIZE * 49;
         return nInit();
     }
 
@@ -129,11 +128,8 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public void update() {
-        long comboEvents = nPollEvents();
-        int mouseEvents = (int) (comboEvents & 0x0FFFFFFF);
-        int keyEvents = (int) ((comboEvents >> 32) & 0x0FFFFFFF);
+        int mouseEvents = (int)nPollEvents();
         mouseEventBuffer.position(0).limit(mouseEvents * Mouse.EVENT_SIZE);
-        keyboardEventBuffer.position(0).limit(keyEvents * Keyboard.EVENT_SIZE);
     }
 
     public void reshape(int x, int y, int width, int height) {
@@ -245,7 +241,7 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public void destroyKeyboard() {
-
+        nResetKeyboard();
     }
 
     public void pollKeyboard(ByteBuffer keyDownBuffer) {
@@ -253,7 +249,15 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public void readKeyboard(ByteBuffer buffer) {
-        buffer.put(keyboardEventBuffer);
+        // Keyboard.read() has already compacted its Java buffer. Drain only
+        // complete events that fit and leave the rest queued for the next poll.
+        int limit = Math.min(buffer.remaining(), keyboardTransfer.capacity()) / Keyboard.EVENT_SIZE;
+        if (limit == 0) return;
+        int events = nDrainKeyboard(keyboardTransfer, limit);
+        if (events != 0) {
+            keyboardTransfer.position(0).limit(events * Keyboard.EVENT_SIZE);
+            buffer.put(keyboardTransfer);
+        }
     }
 
     public Object createCursor(int width, int height, int xHotspot, int yHotspot, int numImages, IntBuffer images, IntBuffer delays) throws LWJGLException {
@@ -300,7 +304,8 @@ public class GLFWDisplay implements DisplayImplementation {
     private static native void nEnableGrab(boolean grabbing);
     private static native ByteBuffer nGetMouseBuffer();
     private static native ByteBuffer nGetMouseKeyBuffer();
-    private static native ByteBuffer nGetKeyEventBuffer();
+    private static native int nDrainKeyboard(ByteBuffer destination, int limit);
+    private static native void nResetKeyboard();
     private static native ByteBuffer nGetMouseEventBuffer();
 
     @SuppressWarnings("unused")

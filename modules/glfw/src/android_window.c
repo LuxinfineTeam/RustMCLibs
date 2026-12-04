@@ -51,12 +51,6 @@
 #define GLFW_ANDROID_WINDOW_MODE_PBUFFER 1
 #define GLFW_ANDROID_WINDOW_MODE_SURFACE 2
 
-#define GLFW_ANDROID_EVENT_TYPE_EMPTY 0
-#define GLFW_ANDROID_EVENT_TYPE_MOUSE_BUTTONS 2
-#define GLFW_ANDROID_EVENT_TYPE_KEYBOARD_KEY 3
-#define GLFW_ANDROID_EVENT_TYPE_UNICODE_CHARS 4
-#define GLFW_ANDROID_EVENT_TYPE_MOUSE_SCROLL 5
-#define GLFW_ANDROID_EVENT_TYPE_JOYSTICK_STATE 6
 
 #define FLAG_MOUSE_POS (1 >> 0)
 #define FLAG_APP_FOCUS (1 >> 1)
@@ -236,7 +230,10 @@ extern void _glfwUpdateJoystickConnectSate(void);
 
 static void android_dequeue_event(input_event_t* evp) {
     input_event_t event = *evp;
-    if(surfaceOwner == NULL) return;
+    if(surfaceOwner == NULL) {
+        if(event.type == GLFW_ANDROID_EVENT_TYPE_UNICODE_CHARS) free(event.u.codepoints);
+        return;
+    }
     switch (event.type) {
         case GLFW_ANDROID_EVENT_TYPE_EMPTY:
             break;
@@ -262,8 +259,10 @@ static void android_dequeue_event(input_event_t* evp) {
     }
 }
 
-static inline void android_send_event(input_event_t *ev) {
-    _input_queue_push(&input_queue, ev);
+static inline bool android_send_event(const input_event_t *ev) {
+    if (_input_queue_push(&input_queue, ev)) return true;
+    _glfwInputError(GLFW_OUT_OF_MEMORY, "Cannot grow Android input queue");
+    return false;
 }
 
 static void push_flag_events() {
@@ -1477,8 +1476,7 @@ Java_git_artdeell_dnbootstrap_glfw_GLFW_sendRawKeyEvent(JNIEnv *env, jclass claz
             .k.mods = mods,
             .k.codepoint = codepoint
     };
-    android_send_event(&event);
-    return true;
+    return android_send_event(&event);
 }
 
 JNIEXPORT void JNICALL
@@ -1497,8 +1495,18 @@ JNIEXPORT void JNICALL
 Java_git_artdeell_dnbootstrap_glfw_GLFW_sendBulkUnicodeEvent(JNIEnv *env, jclass clazz,
                                                              jstring input, jint mods) {
     jsize length = (*env)->GetStringLength(env, input);
-    jchar* codepoints = malloc(length * sizeof(codepoints));
+    if (!length) return;
+    jchar* codepoints = malloc((size_t)length * sizeof(*codepoints));
+    if (!codepoints) {
+        jclass oom = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
+        if (oom != NULL) (*env)->ThrowNew(env, oom, "Cannot allocate Android Unicode input");
+        return;
+    }
     (*env)->GetStringRegion(env, input, 0, length, codepoints);
+    if ((*env)->ExceptionCheck(env)) {
+        free(codepoints);
+        return;
+    }
 
     input_event_t event = {
             .type = GLFW_ANDROID_EVENT_TYPE_UNICODE_CHARS,
@@ -1506,7 +1514,7 @@ Java_git_artdeell_dnbootstrap_glfw_GLFW_sendBulkUnicodeEvent(JNIEnv *env, jclass
             .u.mods = mods,
             .u.codepoints = codepoints
     };
-    android_send_event(&event);
+    if (!android_send_event(&event)) free(codepoints);
 }
 
 JNIEXPORT void JNICALL

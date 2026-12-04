@@ -6,6 +6,7 @@
 #define POJAVLAUNCHER_ANDROID_INPUT_QUEUE_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdbool.h>
@@ -20,23 +21,34 @@ typedef struct {
     };
 } input_event_t;
 
+enum {
+    GLFW_ANDROID_EVENT_TYPE_EMPTY = 0,
+    GLFW_ANDROID_EVENT_TYPE_MOUSE_BUTTONS = 2,
+    GLFW_ANDROID_EVENT_TYPE_KEYBOARD_KEY = 3,
+    GLFW_ANDROID_EVENT_TYPE_UNICODE_CHARS = 4,
+    GLFW_ANDROID_EVENT_TYPE_MOUSE_SCROLL = 5,
+    GLFW_ANDROID_EVENT_TYPE_JOYSTICK_STATE = 6
+};
+
 typedef struct {
-    _Atomic uint16_t events_total;
-    input_event_t events[512];
+    size_t count, capacity;
+    input_event_t *events;
 } queue_t;
 
 typedef struct {
     pthread_mutex_t wait_mutex;
     pthread_cond_t wait_cond;
     queue_t queues[2];
-    _Atomic unsigned char index;
+    unsigned char index;
+    bool wake_pending;
+    bool dispatching;
 } queue_top_t;
 
 typedef void (*dequeue_callback_t)(input_event_t*);
 
 bool _input_queue_init(queue_top_t* top);
 void _input_queue_destroy(queue_top_t* top);
-void _input_queue_push(queue_top_t* top, input_event_t* event);
+bool _input_queue_push(queue_top_t* top, const input_event_t* event);
 void _input_queue_dequeue(queue_top_t* top, dequeue_callback_t cb);
 void _input_queue_timedwait(queue_top_t* top, dequeue_callback_t cb, struct timespec* timeout);
 void _input_queue_wait(queue_top_t* top, dequeue_callback_t cb);

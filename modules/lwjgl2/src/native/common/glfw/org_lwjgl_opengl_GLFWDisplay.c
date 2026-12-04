@@ -6,6 +6,7 @@
 
 #include "common_tools.h"
 #include "lwjgl_event.h"
+#include "key_event_queue.h"
 
 static jclass class_DisplayMode;
 static jmethodID constructor_DisplayMode;
@@ -34,7 +35,8 @@ static struct {                       \
 };                                    \
 
 EVENT_BUFFER(mouse, MouseEvent)
-EVENT_BUFFER(keyboard, KeyEvent)
+static KeyEventQueue keyboard;
+static bool keyboardAllocationFailed;
 
 static MouseBuffer mouseBuffer;
 static jbyte mouseKeyBuffer[8];
@@ -92,28 +94,29 @@ static void callbackKey(GLFWwindow* window, int key, int scancode, int action, i
     jint jkey = getLwjgl2Keycode(key);
     if (jkey == -1) return;
     jbyte state = (action == GLFW_PRESS) ? 1 : 0;
-    KeyEvent *pendingEvent = NEXT_EVENT(keyboard)
-    pendingEvent->character = 0;
-    pendingEvent->key = jkey;
-    pendingEvent->state = state;
-    pendingEvent->nanos = (jlong)(glfwGetTime() * 1E9);
-    pendingEvent->repeat = 0;
     keyboardKeyBuffer[jkey] = state;
-}
-
-static void submitCharEvent(unsigned int codepoint, jbyte state) {
-    KeyEvent *pendingEvent = NEXT_EVENT(keyboard);
-    pendingEvent->character = (jint) codepoint;
-    pendingEvent->key = -1;
-    pendingEvent->state = state;
-    pendingEvent->nanos = (jlong)(glfwGetTime() * 1E9);
-    pendingEvent->repeat = 0;
+    if (!keyQueueReserve(&keyboard, 1)) {
+        keyboardAllocationFailed = true;
+        return;
+    }
+    keyQueuePush(&keyboard, (KeyEvent){
+        .key = jkey, .state = state, .nanos = (jlong)(glfwGetTime() * 1E9)
+    });
 }
 
 static void callbackChar(GLFWwindow* window, unsigned int codepoint) {
     if (window != attachedWindow) return;
-    submitCharEvent(codepoint, 1);
-    submitCharEvent(codepoint, 0);
+    if (!keyQueueReserve(&keyboard, 2)) {
+        keyboardAllocationFailed = true;
+        return;
+    }
+    KeyEvent event = {
+        .character = (jint)codepoint, .key = -1,
+        .state = 1, .nanos = (jlong)(glfwGetTime() * 1E9)
+    };
+    keyQueuePush(&keyboard, event);
+    event.state = 0;
+    keyQueuePush(&keyboard, event);
 }
 
 static void callbackMouseButton(GLFWwindow* window, int button, int action, int mods) {
@@ -262,8 +265,27 @@ JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetMouseBuffer(JNIE
     return (*env)->NewDirectByteBuffer(env, &mouseBuffer, sizeof(mouseBuffer));
 }
 
-JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetKeyEventBuffer(JNIEnv *env, jclass clazz) {
-    return (*env)->NewDirectByteBuffer(env, &keyboard.events, sizeof(keyboard.events));
+JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nResetKeyboard(JNIEnv *env, jclass clazz) {
+    keyQueueReset(&keyboard);
+    keyboardAllocationFailed = false;
+}
+
+JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nDrainKeyboard(JNIEnv *env, jclass clazz, jobject buffer, jint limit) {
+    if (keyboardAllocationFailed) {
+        keyboardAllocationFailed = false;
+        jclass oom = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
+        if (oom != NULL) (*env)->ThrowNew(env, oom, "Cannot grow GLFW keyboard event queue");
+        return 0;
+    }
+    if (limit <= 0 || !keyboard.count) return 0;
+    void *target = (*env)->GetDirectBufferAddress(env, buffer);
+    const jlong bytes = (*env)->GetDirectBufferCapacity(env, buffer);
+    if (!target || bytes < (jlong)limit * (jlong)sizeof(KeyEvent)) {
+        jclass error = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+        if (error != NULL) (*env)->ThrowNew(env, error, "Invalid GLFW keyboard transfer buffer");
+        return 0;
+    }
+    return (jint)keyQueueRead(&keyboard, target, (size_t)limit);
 }
 
 JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetMouseEventBuffer(JNIEnv *env, jclass clazz) {
@@ -293,8 +315,7 @@ JNIEXPORT jlong JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nPollEvents(JNIEnv *en
     }else if (isInGrabMode) {
         mouseBuffer.x = mouseBuffer.y = 0;
     }
-    jlong compoundEventCount = ((jlong) mouse.count) | ((jlong)keyboard.count) << 32;
+    jlong mouseCount = mouse.count;
     mouse.count = 0;
-    keyboard.count = 0;
-    return compoundEventCount;
+    return mouseCount;
 }

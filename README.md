@@ -13,8 +13,7 @@
 | `modules/java8`, `modules/java17-25` | Рецепты и патчи для сборки OpenJDK | Исходники JVM отдельно, новые JRE здесь не собирались |
 | `modules/compat` | [GL4ES, OpenAL, FreeType](modules/compat/README.md) | Пока бинарники из известного APK для локального теста |
 
-Ориентиры и лицензии см. в [UPSTREAM.md](UPSTREAM.md). Фикса клавиатуры нет.
-Существующий RustMCLauncher с этим репозиторием пока не связан.
+Ориентиры и лицензии см. в [UPSTREAM.md](UPSTREAM.md).
 
 ## Открыть в CLion
 
@@ -32,14 +31,17 @@ Linux, CMake, Ninja, Android NDK, JDK 8, Ant и zip:
 
 ```bash
 export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/30.0.16248370"
-export JAVA_HOME="/путь/к/jdk8"
+
+sdk use java 8.0.502.fx-zulu 
 tools/build-legacy.sh
 ```
 
 JAR и библиотеки для обеих ABI появятся в `build/legacy-release/`.
-В тесте на этом ПК использован Ant 1.10.13 из локального кеша через
-`ANT=build/ant-wrapper` (для обычной установки достаточно `ant` в PATH).
-Этот комплект собран из исходников, но ещё не прогнан в игре.
+Для обычной установки достаточно `ant` в PATH.
+
+Для сборки APK укажи в RustMCLauncher
+`RUSTMC_ANDROID_RUNTIME="$PWD/build/legacy-release"` (путь из корня RustMCLibs).
+APK использует Java JAR и JNI-библиотеки из этой папки.
 
 Собрать локальный релиз с остальными библиотеками и манифестом:
 
