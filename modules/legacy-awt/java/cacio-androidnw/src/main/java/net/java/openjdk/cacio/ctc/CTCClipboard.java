@@ -24,6 +24,8 @@ public class CTCClipboard extends Clipboard {
     public static final CTCClipboard INSTANCE = new CTCClipboard();
     private static final Object sSyncLock = new Object();
     private static long lastClipboardCheckTime;
+    private static final boolean NATIVE_CLIPBOARD =
+            Boolean.parseBoolean(System.getProperty("cacio.clipboard.native", "true"));
     private CTCClipboard() {
         super("Android JNI clipboard (text-only)");
     }
@@ -57,10 +59,11 @@ public class CTCClipboard extends Clipboard {
     @Override
     public void setContents(Transferable contents, ClipboardOwner owner) {
         super.setContents(contents, owner); // run the clipboard lifecycle
-        transferTextToOS(contents);
+        if (NATIVE_CLIPBOARD) transferTextToOS(contents);
     }
 
     private static void querySystemClipboard() {
+        if (!NATIVE_CLIPBOARD) return;
 
         try {
             synchronized(sSyncLock) {

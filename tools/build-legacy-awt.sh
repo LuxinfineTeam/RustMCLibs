@@ -30,7 +30,7 @@ for part in shared androidnw; do
     "$jar" cf "$work/install/java/cacio-$part.jar" -C "$work/classes/$part" .
 done
 "$javac" -encoding UTF-8 -classpath "$android_jar" -d "$work/classes/bridge" \
-    bridge/src/git/artdeell/mojo/awt/AWTBridge.java
+    bridge/src/git/artdeell/mojo/awt/{AWTBridge,LegacyGame}.java
 "$jar" cf "$work/install/java/legacy-awt-bridge.jar" -C "$work/classes/bridge" .
 
 for abi in x86_64 arm64-v8a; do

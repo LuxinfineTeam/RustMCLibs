@@ -122,14 +122,16 @@ static void callbackChar(GLFWwindow* window, unsigned int codepoint) {
 static void callbackMouseButton(GLFWwindow* window, int button, int action, int mods) {
     if (window != attachedWindow) return;
     MouseEvent *pendingEvent = NEXT_EVENT(mouse);
-    pendingEvent->x = isInGrabMode ? 0 : mouseBuffer.x;
-    pendingEvent->y = isInGrabMode ? 0 : mouseBuffer.y;
+    double x = 0, y = 0;
+    if (!isInGrabMode) glfwGetCursorPos(window, &x, &y);
+    pendingEvent->x = (jint) x;
+    pendingEvent->y = isInGrabMode ? 0 : (jint) (windowHeight - y);
     pendingEvent->dwheel = 0;
 
     pendingEvent->button = (jbyte) button;
     const jbyte button_on = (action == GLFW_PRESS) ? 1 : 0;
     pendingEvent->state = button_on;
-    if (button > 0) mouseKeyBuffer[button] = button_on;
+    if (button >= 0 && button < (int) sizeof mouseKeyBuffer) mouseKeyBuffer[button] = button_on;
 }
 
 static void callbackMouseWheel(GLFWwindow* window, double xoffset, double yoffset) {
@@ -241,6 +243,7 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nAttachWindow(JNIEnv *e
     glfwSetCursorPosCallback(window, callbackMousePos);
     glfwSetScrollCallback(window, callbackMouseWheel);
     glfwShowWindow(window);
+    callbackWindowFocus(window, glfwGetWindowAttrib(window, GLFW_FOCUSED));
 }
 
 JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nDetachWindow(JNIEnv *env, jclass clazz) {
