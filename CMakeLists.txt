@@ -25,3 +25,8 @@ if(RUSTMC_LWJGL2_DIR)
     add_subdirectory("${RUSTMC_LWJGL2_DIR}/platform_build" lwjgl2)
     install(TARGETS lwjgl64 LIBRARY DESTINATION "lwjgl2/${ANDROID_ABI}")
 endif()
+
+option(RUSTMC_BUILD_LEGACY_AWT "Build the optional Java 8 AWT native bridge" OFF)
+if(RUSTMC_BUILD_LEGACY_AWT)
+    add_subdirectory(modules/legacy-awt)
+endif()
