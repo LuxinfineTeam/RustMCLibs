@@ -1,0 +1,6 @@
+/build/
+/dist/
+/.idea/
+/CMakeUserPresets.json
+/cmake-build-*/
+__pycache__/
