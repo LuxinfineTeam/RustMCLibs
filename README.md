@@ -39,24 +39,48 @@ tools/build-legacy.sh
 JAR и библиотеки для обеих ABI появятся в `build/legacy-release/`.
 Для обычной установки достаточно `ant` в PATH.
 
-Для сборки APK укажи в RustMCLauncher
-`RUSTMC_ANDROID_RUNTIME="$PWD/build/legacy-release"` (путь из корня RustMCLibs).
-APK использует Java JAR и JNI-библиотеки из этой папки.
-
-Собрать локальный релиз с остальными библиотеками и манифестом:
+Собрать локальный релиз с нативами APK, Java и LWJGL обоих поколений:
 
 ```bash
-python3 tools/package-release.py local-1 \
-    --mojo-apk ../путь/к/MojoLauncher-justicia-h1.apk \
-    --java /путь/к/серверной/java
+python3 tools/package-release.py local-modern \
+    --apk-libs /path/to/compat-libs \
+    --java /path/to/server/java \
+    --lwjgl3 /path/to/android-lwjgl3
 ```
 
-`--java` необязателен. Он добавляет подготовленные `java-N/android-{arm64,x86_64}.zip`,
-а `--lwjgl3` может добавить собранные отдельно каталоги `v<версия>-r<ревизия>`
-с native JAR и `hashes.sha1`. Ни один из этих флагов не скачивает и не публикует файлы.
-Результат находится в `dist/<версия>/`.
+- `--apk-libs`: подкаталоги `x86_64/` и `arm64-v8a/` с GL4ES, LTW, OpenAL и
+  FreeType; можно добавить пару `libEGL_angle.so` и `libGLESv2_angle.so` для
+  обеих ABI. GLFW и JNI-мост берутся из `build/legacy-release/`.
+- `--java`: готовые `java-N/android-{arm64,x86_64}.zip`; для Java 8 нужен
+  комплект с AWT. Десктопные JRE сюда не входят.
+- `--lwjgl3`: `<версия>/` (например, `3.3.3/`) с Java JAR, Android native JAR
+  обеих ABI и `hashes.sha1`. При сборке из исходников этот набор готовит
+  `modules/lwjgl3/ci_prepare_jars.bash`. Рецепту нативной сборки нужен
+  `RUSTMCLIBS_GCC_ARCHIVES` с локальными GCC-архивами
+  `gcc-13-<abi>-21.tar.xz` (`arm64`, `arm`, `x86`, `x86_64`);
+  он больше не скачивает тулчейн. Не смешивай Java JAR и SO разных сборок.
 
-Когда подключим лаунчер, он сможет брать **latest**. Идея не в том, чтобы
-закрепить релиз навсегда: один раз выбираем актуальный релиз и читаем его
-`manifest.json`, затем скачиваем файлы именно из него. Так JAR и нативы
-не разъедутся, даже если во время загрузки выйдет обновление.
+Результат: `dist/<имя>/` с общим SHA-256-манифестом. Скрипт ничего не
+скачивает и не публикует. Для APK RustMCLauncher задай
+`RUSTMC_ANDROID_RUNTIME="$PWD/dist/local-modern"`; для серверных плагинов
+задай `android_runtime` на ту же папку или на HTTPS-копию релиза.
+
+### SDL3 для Minecraft 26.3+
+
+```bash
+export ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/30.0.16248370"
+tools/build-sdl.sh
+python3 tools/package-release.py local-sdl26 \
+  --apk-libs /path/to/compat-libs --java /path/to/server/java \
+  --lwjgl3 /path/to/android-lwjgl3 --sdl build/sdl-release \
+  --shader-tools /path/to/shader-tools
+```
+
+Команда собирает `libSDL3.so` для x86_64 и ARM64 и добавляет соответствующие
+JNI-классы из того же снимка. Сборка APK и подготовка Android-профилей должны
+использовать один релиз. SDL3 включается в APK, но игровые JAR LWJGL 3
+по-прежнему поставляет сервер. GLFW остаётся для игр без `lwjgl-sdl`.
+
+Для 26.3 укажи `--shader-tools` с `libshaderc.so` и
+`libspirv-cross-c-shared.so` в папках `x86_64/` и `arm64-v8a/`. Это
+нативы игрового профиля, а не содержимое APK.

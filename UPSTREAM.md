@@ -9,8 +9,21 @@
 | legacy-awt | [MojoLauncher/caciocavallo @ d0efb5aa](https://github.com/MojoLauncher/caciocavallo/tree/d0efb5aaba3616ee27d1174de0bef647e859bc99), [MojoLauncher @ justicia-h1](https://github.com/MojoLauncher/MojoLauncher/tree/f6c5ae4f846ab62a1131ad49c3192222ea8e1f25) | Java и JNI с исходными лицензиями, см. [модуль](modules/legacy-awt/README.md) |
 | java8 | [MojoLauncher/android-openjdk-build-multiarch @ rolling](https://github.com/MojoLauncher/android-openjdk-build-multiarch/releases/tag/rolling), `c213846` | Рецепт для нужных ABI берёт [OpenJDK 8u](https://github.com/openjdk/jdk8u) |
 | java17-25 | [MojoLauncher/android-openjdk-build-17-25 @ 1e90171c](https://github.com/MojoLauncher/android-openjdk-build-17-25/tree/1e90171cce3eca93c14c6ec59811bd88a9792f34) | Исходники [17u](https://github.com/openjdk/jdk17u), [21u](https://github.com/openjdk/jdk21u) и [25u](https://github.com/openjdk/jdk25u) |
-| compat | [MojoLauncher APK @ justicia-h1](https://github.com/MojoLauncher/MojoLauncher/releases/tag/justicia-h1) | [Точные ревизии трёх бинарников пока не установлены](modules/compat/README.md) |
+| compat | [MojoLauncher APK @ justicia-h1](https://github.com/MojoLauncher/MojoLauncher/releases/tag/justicia-h1) | [Точные ревизии бинарников пока не установлены](modules/compat/README.md) |
 
 Импорт Java-рецептов не включает ссылки на хостовые iOS SDK.
 Корень не перелицензирует внешние модули. Локальная упаковка не считается
 готовой к открытой публикации: сначала проверяем лицензии и исходники бинарников.
+
+Локальные GLFW/LWJGL-релизы: стартовые Android JAR и SO LWJGL 3 импортированы из проверенных наборов r6; сборщик и патчи уже лежат в `modules/lwjgl3`. LTW взят из того же закреплённого APK, ANGLE — из [AnglePlugin](https://github.com/MojoLauncher/AnglePlugin/releases/tag/rel). Ссылки здесь описывают происхождение артефактов, а не источник загрузки RustMCLauncher.
+
+SDL3: [MojoLauncher/MojoSDL @ b81efe99](https://github.com/MojoLauncher/MojoSDL/tree/b81efe99684acc5ec7e0ed94d941ac8e1c89bd42)
+(тот же снимок, что в теге `justicia-h1`), [zlib](modules/sdl3/LICENSE.txt).
+Скопированы нативные исходники, заголовки, Java JNI и файлы сборки.
+Тесты, демонстрации и проекты IDE upstream не включены; используются локальные
+MojoExec и Android NDK. Сборка не обращается к репозиторию MojoSDL.
+
+Для тестового локального комплекта 26.3 Shaderc и SPIRV-Cross импортированы
+из уже проверенного APK `justicia-h1` (см. compat выше); они пока не
+пересобирались из исходников. Они хранятся отдельно в `shader-tools/` релиза
+и не загружаются лаунчером из MojoLauncher.

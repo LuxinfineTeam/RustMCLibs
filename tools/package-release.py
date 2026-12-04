@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ABIS = {"x86_64": "x86_64", "arm64-v8a": "arm64"}
+ANGLE_SHA256 = "4a6399ef9cfbf0792fdecc3845a34d72a90dc64146983f71054ca8d7c30caa71"
 MOJO_SHA256 = "cd0c5e7458ee85a2c020a7d6138ca800771ebe76cdf5e43f2232b3fcf00a2b16"
 
 
@@ -28,15 +29,22 @@ def copy(source, root, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="Unique local release directory name")
-    parser.add_argument("--mojo-apk", type=Path, required=True, help="Local justicia-h1 APK")
+    compat = parser.add_mutually_exclusive_group(required=True)
+    compat.add_argument("--apk-libs", type=Path, help="Local directory with compatibility SOs under ABI subdirectories")
+    compat.add_argument("--mojo-apk", type=Path, help="Offline bootstrap import from a saved justicia-h1 APK")
+    parser.add_argument("--angle-apk", type=Path, help="Optional offline import from the pinned AnglePlugin APK")
     parser.add_argument("--legacy", type=Path, default=ROOT / "build/legacy-release")
     parser.add_argument("--java", type=Path, help="Prepared server Java dir with java-N/android-ARCH.zip")
-    parser.add_argument("--lwjgl3", type=Path, help="Optional dir with per-version Android JARs and hashes.sha1")
+    parser.add_argument("--lwjgl3", type=Path, help="Optional directory with version subdirs (e.g. 3.3.3/) containing Android JARs and hashes.sha1")
+    parser.add_argument("--sdl", type=Path, help="Local output of tools/build-sdl.sh (both native ABIs and Java bindings)")
+    parser.add_argument("--shader-tools", type=Path, help="Local Shaderc and SPIRV-Cross binaries under ABI subdirectories")
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", args.version):
         parser.error("invalid release version")
-    if digest(args.mojo_apk) != MOJO_SHA256:
+    if args.mojo_apk and digest(args.mojo_apk) != MOJO_SHA256:
         parser.error("APK SHA-256 does not match justicia-h1")
+    if args.angle_apk and digest(args.angle_apk) != ANGLE_SHA256:
+        parser.error("APK SHA-256 does not match the pinned ANGLE build")
     dist = ROOT / "dist"
     out = dist / args.version
     if out.exists():
@@ -46,19 +54,50 @@ def main():
         stage = Path(temp) / "release"
         for name in ("lwjgl.jar", "lwjgl_util.jar", *(f"lwjgl-native-{abi}.jar" for abi in ABIS)):
             copy(args.legacy / "lwjgl2" / name, stage, f"lwjgl2/{name}")
-        with zipfile.ZipFile(args.mojo_apk) as apk:
+        required = ("libgl4es_114.so", "libltw.so", "libopenal.so", "libfreetype.so")
+        angle = ("libEGL_angle.so", "libGLESv2_angle.so")
+        for abi in ABIS:
+            base = f"apk/lib/{abi}"
+            for name in ("libglfw.so", "libmojoexec.so"):
+                copy(args.legacy / base / name, stage, f"{base}/{name}")
+        if args.mojo_apk:
+            with zipfile.ZipFile(args.mojo_apk) as apk:
+                for abi in ABIS:
+                    for name in required:
+                        (stage / f"apk/lib/{abi}/{name}").write_bytes(apk.read(f"lib/{abi}/{name}"))
+                for name in sorted(name for name in apk.namelist() if name.startswith("assets/licenses/LICENSE-")):
+                    path = stage / "notices" / Path(name).name
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(apk.read(name))
+        else:
+            local_angle = any((args.apk_libs / abi / name).exists() for abi in ABIS for name in angle)
+            if local_angle and args.angle_apk:
+                parser.error("ANGLE supplied in both --apk-libs and --angle-apk")
+            for abi in ABIS:
+                for name in required + (angle if local_angle else ()):
+                    copy(args.apk_libs / abi / name, stage, f"apk/lib/{abi}/{name}")
+            notices = args.apk_libs / "notices"
+            if notices.is_dir():
+                shutil.copytree(notices, stage / "notices")
+        if args.angle_apk:
+            with zipfile.ZipFile(args.angle_apk) as apk:
+                for abi in ABIS:
+                    for name in angle:
+                        (stage / f"apk/lib/{abi}/{name}").write_bytes(apk.read(f"lib/{abi}/{name}"))
+        if args.sdl:
             for abi in ABIS:
                 base = f"apk/lib/{abi}"
-                for name in ("libglfw.so", "libmojoexec.so"):
-                    copy(args.legacy / base / name, stage, f"{base}/{name}")
-                for name in ("libgl4es_114.so", "libopenal.so", "libfreetype.so"):
-                    with apk.open(f"lib/{abi}/{name}") as source, (stage / base / name).open("wb") as target:
-                        shutil.copyfileobj(source, target)
-            for name in ("LICENSE-gl4es", "LICENSE-pffft", "LICENSE-mojoexec"):
-                with apk.open(f"assets/licenses/{name}") as source:
-                    path = stage / "notices" / name
-                    path.parent.mkdir(exist_ok=True)
-                    path.write_bytes(source.read())
+                for name in ("libSDL3.so", "libmojoexec.so"):
+                    copy(args.sdl / base / name, stage, f"{base}/{name}")
+            for source in sorted((args.sdl / "apk/java/git/mojo/sdl").glob("*.java")):
+                copy(source, stage, f"apk/java/git/mojo/sdl/{source.name}")
+            if not (stage / "apk/java/git/mojo/sdl/SDLActivity.java").is_file():
+                parser.error("SDL3 Java bindings are missing; run tools/build-sdl.sh")
+            copy(args.sdl / "notices/LICENSE-sdl3", stage, "notices/LICENSE-sdl3")
+        if args.shader_tools:
+            for abi in ABIS:
+                for name in ("libshaderc.so", "libspirv-cross-c-shared.so"):
+                    copy(args.shader_tools / abi / name, stage, f"shader-tools/{abi}/{name}")
         if args.java:
             versions = sorted(path for path in args.java.iterdir() if re.fullmatch(r"java-\d+", path.name))
             if not versions:
@@ -68,14 +107,22 @@ def main():
                     name = f"android-{arch}.zip"
                     copy(version / name, stage, f"java/{version.name}/{name}")
         if args.lwjgl3:
-            versions = sorted(path for path in args.lwjgl3.iterdir() if re.fullmatch(r"v\d+\.\d+\.\d+-r\d+", path.name))
+            versions = sorted(path for path in args.lwjgl3.iterdir() if re.fullmatch(r"\d+\.\d+\.\d+", path.name))
             if not versions:
                 parser.error("no LWJGL 3 releases found in the supplied directory")
             for version in versions:
-                archives = sorted(version.glob("*-natives-*.jar"))
-                if not archives:
-                    parser.error(f"no native JARs in {version}")
-                for source in [version / "hashes.sha1", *archives]:
+                jars = sorted(version.glob(f"lwjgl*-{version.name}.jar"))
+                required_jars = [f"lwjgl{suffix}-{version.name}.jar" for suffix in ("", "-natives-linux", "-natives-linux-arm64")]
+                if not all((version / name).is_file() for name in required_jars):
+                    parser.error(f"Java and both Android native archives are required in {version}")
+                checksums = {}
+                for line in (version / "hashes.sha1").read_text().splitlines():
+                    if line.strip():
+                        sha, filename = line.split(maxsplit=1)
+                        checksums[filename.lstrip("*")] = sha
+                for source in jars:
+                    if hashlib.sha1(source.read_bytes()).hexdigest() != checksums.get(source.name):
+                        parser.error(f"SHA-1 mismatch or missing input checksum: {source}")
                     copy(source, stage, f"lwjgl3/{version.name}/{source.name}")
         files = {
             path.relative_to(stage).as_posix(): {"sha256": digest(path), "size": path.stat().st_size}

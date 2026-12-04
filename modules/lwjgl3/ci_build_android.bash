@@ -9,23 +9,23 @@ elif [ "$LWJGL_BUILD_ARCH" == "x86" ]; then
   export TOOLCHAIN=x86 TRIPLET=i686-linux-android
 elif [ "$LWJGL_BUILD_ARCH" == "x64" ]; then
   export TOOLCHAIN=x86_64 TRIPLET=x86_64-linux-android FFI_SUFFIX=64
+else
+  echo "Unsupported Android arch: ${LWJGL_BUILD_ARCH:-unset}" >&2
+  exit 1
 fi
 
-export TOOLCHAIN_PATH=/tmp/toolchain-$TOOLCHAIN
-
-mkdir $TOOLCHAIN_PATH
-pushd $TOOLCHAIN_PATH
-
-wget -nc -nv https://github.com/MojoLauncher/gcc-toolchain/releases/download/prebuilt/gcc-13-$TOOLCHAIN-21.tar.xz
-tar xf gcc-13-$TOOLCHAIN-21.tar.xz
-rm gcc-13-$TOOLCHAIN-21.tar.xz
-
-rm sysroot/usr/lib/libstdc++.a
-rm sysroot/usr/lib/libstdc++.so
-
-popd
-
-export PATH=$TOOLCHAIN_PATH/bin:$PATH
+# Ant expects GCC-style cross drivers. Keep toolchains on our side rather
+# than downloading another launcher's mutable prebuilt release.
+archive="${RUSTMCLIBS_GCC_ARCHIVES:?Point to a local dir with GCC Android toolchains}/gcc-13-$TOOLCHAIN-21.tar.xz"
+if [[ ! -f "$archive" ]]; then
+  echo "Missing Android GCC archive: $archive" >&2
+  exit 1
+fi
+TOOLCHAIN_PATH=$(mktemp -d)
+trap 'rm -rf -- "$TOOLCHAIN_PATH"' EXIT
+tar -xf "$archive" -C "$TOOLCHAIN_PATH"
+rm -f -- "$TOOLCHAIN_PATH/sysroot/usr/lib/libstdc++.a" "$TOOLCHAIN_PATH/sysroot/usr/lib/libstdc++.so"
+export PATH="$TOOLCHAIN_PATH/bin:$PATH"
 
 LWJGL_NATIVE=bin/libs/native/linux/$LWJGL_BUILD_ARCH/org/lwjgl
 mkdir -p $LWJGL_NATIVE
