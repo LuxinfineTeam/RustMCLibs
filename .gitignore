@@ -4,3 +4,4 @@
 /CMakeUserPresets.json
 /cmake-build-*/
 __pycache__/
+/release.local.env

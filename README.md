@@ -26,6 +26,30 @@
 Корневой CMake без Java собирает GLFW и MojoExec; Java/JNI LWJGL 2 собираются
 следующей командой.
 
+## Сборка и GitHub Release одной командой
+
+В терминале CLion из корня проекта:
+
+```bash
+./tools/github-release.sh v0.1.0 --dry-run  # собрать и проверить локально
+./tools/github-release.sh v0.1.0            # собрать и опубликовать на GitHub
+```
+
+Для первого запуска нужно указать пути в локальном `release.local.env`. Можно также задать их через окружение:
+```bash
+JAVA_HOME="/path/to/jdk8"
+ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/30.0.16248370"
+ANDROID_JAR="$HOME/Android/Sdk/platforms/android-35/android.jar"
+RUSTMCLIBS_ANGLE_SOURCE="$PWD/build/angle-work/angle"
+RUSTMCLIBS_INPUTS="/path/to/prepared-runtime"
+RUSTMC_BUILD_JOBS=2
+```
+
+Нужны CMake, Ninja, Ant (либо путь к нему в `ANT`), Python 3.11+ и `zip`.
+[ANGLE синхронизируется один раз](modules/angle/README.md).
+В `RUSTMCLIBS_INPUTS` ожидаются готовые `apk/lib/<ABI>/`, `java/`, `lwjgl3/`,
+`shader-tools/<ABI>/` и, при наличии, `notices/`.
+
 ## Локальная сборка
 
 Linux, CMake, Ninja, Android NDK, JDK 8, Ant и zip:
