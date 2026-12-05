@@ -42,6 +42,7 @@
 #include "../video/SDL_sysvideo.h"
 
 #ifdef SDL_PLATFORM_ANDROID
+#include <stdatomic.h>
 #include "../core/android/SDL_android.h"
 #include "../video/android/SDL_androidevents.h"
 #endif
@@ -1522,6 +1523,40 @@ void SDL_PumpEventMaintenance(void)
     SDL_SendPendingSignalEvents(); // in case we had a signal handler fire, etc.
 }
 
+#ifdef SDL_PLATFORM_ANDROID
+typedef void (*AndroidInputPollCallback)(void);
+static _Atomic(AndroidInputPollCallback) SDL_android_input_poll_callback;
+static _Thread_local bool SDL_running_android_input_poll;
+
+SDL_DECLSPEC void rustmc_set_android_input_poll_callback(AndroidInputPollCallback callback)
+{
+    atomic_store_explicit(&SDL_android_input_poll_callback, callback, memory_order_release);
+}
+
+static bool SDL_HasAndroidInputPollCallback(void)
+{
+    return atomic_load_explicit(&SDL_android_input_poll_callback, memory_order_acquire) != NULL;
+}
+
+static void SDL_PollAndroidModInput(void)
+{
+    // SDL_SetMainReady can run in ART before SDL_INIT_VIDEO establishes the
+    // true game thread. Never call mods from that provisional "main" thread.
+    if (!SDL_IsVideoThread() || SDL_running_android_input_poll) {
+        return;
+    }
+
+    AndroidInputPollCallback callback =
+        atomic_load_explicit(&SDL_android_input_poll_callback, memory_order_acquire);
+    if (callback) {
+        // The native event queue and Android lifecycle mutex are not held here.
+        SDL_running_android_input_poll = true;
+        callback();
+        SDL_running_android_input_poll = false;
+    }
+}
+#endif
+
 // Run the system dependent event loops
 static void SDL_PumpEventsInternal(bool push_sentinel)
 {
@@ -1546,6 +1581,7 @@ static void SDL_PumpEventsInternal(bool push_sentinel)
 #endif
 
 #ifdef SDL_PLATFORM_ANDROID
+    SDL_PollAndroidModInput();
     // Android event processing is independent of the video subsystem
     Android_PumpEvents(0);
 #else
@@ -1784,6 +1820,12 @@ bool SDL_WaitEventTimeoutNS(SDL_Event *event, Sint64 timeoutNS)
                 return false;
             }
             delay = (expiration - now);
+        }
+        // Raw mod events do not wake SDL's lifecycle wait. Keep pumping them
+        // without ending the caller's wait or changing its actual timeout.
+        const Uint64 mod_poll_interval = SDL_MS_TO_NS(16);
+        if (SDL_HasAndroidInputPollCallback() && delay > mod_poll_interval) {
+            delay = mod_poll_interval;
         }
         Android_PumpEvents(delay);
     }

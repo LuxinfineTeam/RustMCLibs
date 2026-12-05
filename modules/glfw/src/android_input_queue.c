@@ -65,19 +65,20 @@ bool _input_queue_push(queue_top_t* top, const input_event_t* event) {
     return true;
 }
 
-static void drain(queue_top_t *top, dequeue_callback_t cb, bool wait, const struct timespec *timeout) {
+static bool drain(queue_top_t *top, dequeue_callback_t cb, bool wait, const struct timespec *timeout) {
     pthread_mutex_lock(&top->wait_mutex);
     if (top->dispatching) {
         pthread_mutex_unlock(&top->wait_mutex);
-        return;
+        return false;
     }
     while (wait && !top->wake_pending && !top->queues[top->index].count) {
         int result = timeout ? pthread_cond_timedwait(&top->wait_cond, &top->wait_mutex, timeout)
                              : pthread_cond_wait(&top->wait_cond, &top->wait_mutex);
         if (result != 0) break;
     }
-    top->wake_pending = false;
     queue_t *snapshot = &top->queues[top->index];
+    const bool ready = top->wake_pending || snapshot->count != 0;
+    top->wake_pending = false;
     top->index ^= 1;
     top->dispatching = true;
     pthread_mutex_unlock(&top->wait_mutex);
@@ -89,14 +90,15 @@ static void drain(queue_top_t *top, dequeue_callback_t cb, bool wait, const stru
     snapshot->count = 0;
     top->dispatching = false;
     pthread_mutex_unlock(&top->wait_mutex);
+    return ready;
 }
 
 void _input_queue_dequeue(queue_top_t* top, dequeue_callback_t cb) {
     drain(top, cb, false, NULL);
 }
 
-void _input_queue_timedwait(queue_top_t* top, dequeue_callback_t cb, struct timespec* timeout) {
-    drain(top, cb, true, timeout);
+bool _input_queue_timedwait(queue_top_t* top, dequeue_callback_t cb, struct timespec* timeout) {
+    return drain(top, cb, true, timeout);
 }
 
 void _input_queue_wait(queue_top_t* top, dequeue_callback_t cb) {

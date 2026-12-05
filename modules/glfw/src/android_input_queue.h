@@ -50,7 +50,8 @@ bool _input_queue_init(queue_top_t* top);
 void _input_queue_destroy(queue_top_t* top);
 bool _input_queue_push(queue_top_t* top, const input_event_t* event);
 void _input_queue_dequeue(queue_top_t* top, dequeue_callback_t cb);
-void _input_queue_timedwait(queue_top_t* top, dequeue_callback_t cb, struct timespec* timeout);
+// Returns true for a queued event or explicit wake, false on timeout.
+bool _input_queue_timedwait(queue_top_t* top, dequeue_callback_t cb, struct timespec* timeout);
 void _input_queue_wait(queue_top_t* top, dequeue_callback_t cb);
 void _input_queue_wait_unlock(queue_top_t* top);
 

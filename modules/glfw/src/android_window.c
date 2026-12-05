@@ -29,6 +29,7 @@
 #include "android_egl_context_hook.h"
 #include "android_input_queue.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 
 #include <poll.h>
@@ -92,6 +93,34 @@ static _Thread_local struct {
 };
 
 static queue_top_t input_queue;
+
+typedef void (*android_input_poll_callback_t)(void);
+static _Atomic(android_input_poll_callback_t) android_input_poll_callback;
+static _Thread_local bool running_android_input_poll;
+
+GLFWAPI void rustmc_set_android_input_poll_callback(android_input_poll_callback_t callback)
+{
+    atomic_store_explicit(&android_input_poll_callback, callback, memory_order_release);
+}
+
+static bool android_input_poll_enabled(void)
+{
+    return !running_android_input_poll &&
+           atomic_load_explicit(&android_input_poll_callback, memory_order_acquire) != NULL;
+}
+
+static void poll_android_mod_input(void)
+{
+    android_input_poll_callback_t callback =
+        atomic_load_explicit(&android_input_poll_callback, memory_order_acquire);
+    if (callback && !running_android_input_poll)
+    {
+        // Called from the game polling thread, before taking the input queue lock.
+        running_android_input_poll = true;
+        callback();
+        running_android_input_poll = false;
+    }
+}
 
 static void ensure_comm_connected() {
     if(jni_tl.attached) return;
@@ -807,6 +836,7 @@ void updateNativeWindowDimensions(_GLFWwindow* window) {
 
 void _glfwPollEventsAndroid(void)
 {
+    poll_android_mod_input();
     process_flag_bits();
     _input_queue_dequeue(&input_queue, android_dequeue_event);
     if(((surfaceOwner && surfaceOwner->android.mode == GLFW_ANDROID_WINDOW_MODE_SURFACE) || ownedByVulkan) && surfaceUpdated) {
@@ -819,37 +849,76 @@ static inline void poll_with_flags() {
     _input_queue_dequeue(&input_queue, android_dequeue_event);
 }
 
+static bool android_deadline(double timeout, struct timespec* deadline)
+{
+    double seconds;
+    const double fraction = modf(timeout, &seconds);
+    if (clock_gettime(CLOCK_MONOTONIC, deadline) != 0)
+        return false;
+
+    const long nanoseconds = deadline->tv_nsec + (long) (fraction * 1000000000.0);
+    deadline->tv_nsec = nanoseconds % 1000000000L;
+    deadline->tv_sec += nanoseconds / 1000000000L + (long) seconds;
+    return true;
+}
+
+static bool android_deadline_reached(const struct timespec* now, const struct timespec* deadline)
+{
+    return now->tv_sec > deadline->tv_sec ||
+           (now->tv_sec == deadline->tv_sec && now->tv_nsec >= deadline->tv_nsec);
+}
+
+static void wait_android_events(struct timespec* deadline)
+{
+    for (;;)
+    {
+        poll_android_mod_input();
+        if (update_flags != 0)
+        {
+            poll_with_flags();
+            return;
+        }
+
+        if (!android_input_poll_enabled())
+        {
+            if (deadline)
+                _input_queue_timedwait(&input_queue, android_dequeue_event, deadline);
+            else
+                _input_queue_wait(&input_queue, android_dequeue_event);
+            break;
+        }
+
+        // Raw mod events are not placed in GLFW's queue until the game has
+        // handled them. Revisit the hook while waiting without exposing these
+        // internal wakeups as a return from glfwWaitEvents.
+        struct timespec next_poll;
+        if (!android_deadline(0.016, &next_poll))
+        {
+            _input_queue_dequeue(&input_queue, android_dequeue_event);
+            break;
+        }
+
+        const bool last_wait = deadline && android_deadline_reached(&next_poll, deadline);
+        if (_input_queue_timedwait(&input_queue, android_dequeue_event,
+                                  last_wait ? deadline : &next_poll) ||
+            last_wait)
+            break;
+    }
+    process_flag_bits();
+}
+
 void _glfwWaitEventsAndroid(void)
 {
-    if(update_flags != 0) {
-        poll_with_flags();
-        return;
-    }
-    _input_queue_wait(&input_queue, android_dequeue_event);
-    process_flag_bits();
+    wait_android_events(NULL);
 }
 
 void _glfwWaitEventsTimeoutAndroid(double timeout)
 {
-    if(update_flags != 0) {
-        poll_with_flags();
-        return;
-    }
-
-    double norm, rem;
-    rem = modf(timeout, &norm);
-    struct timespec ts_timeout;
-    if(clock_gettime(CLOCK_MONOTONIC, &ts_timeout) == 0) {
-        long total_wait_nsec = ts_timeout.tv_nsec + (long) (rem * 1000000000.0);
-        long extra_wait_sec = total_wait_nsec / 1000000000L;
-        ts_timeout.tv_nsec = total_wait_nsec % 1000000000L;
-        ts_timeout.tv_sec += extra_wait_sec + (long) norm;
-        _input_queue_timedwait(&input_queue, android_dequeue_event, &ts_timeout);
-    }else {
-        _input_queue_dequeue(&input_queue, android_dequeue_event);
-    }
-
-    process_flag_bits();
+    struct timespec deadline;
+    if (android_deadline(timeout, &deadline))
+        wait_android_events(&deadline);
+    else
+        _glfwPollEventsAndroid();
 }
 
 void _glfwPostEmptyEventAndroid(void)

@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <GLFW/glfw3.h>
 #include "lwjgl_event.h"
 #include "key_event_queue.h"
@@ -84,9 +85,17 @@ static void test_glfw(void) {
     _input_queue_dequeue(&queue, receive);
     assert(next == BURST + CONCURRENT);
 
-    // Empty wakeups remain observable even if posted just before the wait.
+    // A heartbeat expiry isn't a real event, but a queued event and
+    // an explicit wake must still end the next public GLFW wait.
+    struct timespec deadline;
+    assert(clock_gettime(CLOCK_MONOTONIC, &deadline) == 0);
+    assert(!_input_queue_timedwait(&queue, receive, &deadline));
     _input_queue_wait_unlock(&queue);
-    _input_queue_wait(&queue, receive);
+    assert(_input_queue_timedwait(&queue, receive, &deadline));
+    assert(!_input_queue_timedwait(&queue, receive, &deadline));
+    send(BURST + CONCURRENT);
+    assert(_input_queue_timedwait(&queue, receive, &deadline));
+    assert(next == BURST + CONCURRENT + 1);
 
     // Destroy releases queued Unicode payloads, including unconsumed ones.
     input_event_t unicode = {.type = GLFW_ANDROID_EVENT_TYPE_UNICODE_CHARS,
@@ -98,6 +107,6 @@ static void test_glfw(void) {
 int main(void) {
     test_lwjgl();
     test_glfw();
-    puts("PASS: LWJGL 2 wrap/grow/short reads; GLFW bursts/concurrent FIFO/empty wakeup");
+    puts("PASS: LWJGL 2 wrap/grow/short reads; GLFW bursts/concurrent FIFO/wake versus timeout");
     return 0;
 }
