@@ -5,12 +5,14 @@ import hashlib
 import json
 import re
 import shutil
+import struct
 import tempfile
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ABIS = {"x86_64": "x86_64", "arm64-v8a": "arm64"}
+ANGLE_LIBS = ("libEGL_angle.so", "libGLESv2_angle.so")
 ANGLE_SHA256 = "4a6399ef9cfbf0792fdecc3845a34d72a90dc64146983f71054ca8d7c30caa71"
 MOJO_SHA256 = "cd0c5e7458ee85a2c020a7d6138ca800771ebe76cdf5e43f2232b3fcf00a2b16"
 
@@ -26,13 +28,24 @@ def copy(source, root, name):
     shutil.copyfile(source, out)
 
 
+def check_angle_lib(path, abi):
+    with path.open("rb") as f:
+        header = f.read(20)
+    expected_machine = {"x86_64": 62, "arm64-v8a": 183}[abi]
+    if (len(header) != 20 or header[:6] != b"\x7fELF\x02\x01"
+            or struct.unpack_from("<HH", header, 16) != (3, expected_machine)):
+        raise ValueError(f"{path}: expected an Android {abi} shared library")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("version", help="Unique local release directory name")
     compat = parser.add_mutually_exclusive_group(required=True)
     compat.add_argument("--apk-libs", type=Path, help="Local directory with compatibility SOs under ABI subdirectories")
     compat.add_argument("--mojo-apk", type=Path, help="Offline bootstrap import from a saved justicia-h1 APK")
-    parser.add_argument("--angle-apk", type=Path, help="Optional offline import from the pinned AnglePlugin APK")
+    angle = parser.add_mutually_exclusive_group()
+    angle.add_argument("--angle", type=Path, help="Local output from tools/build-angle.sh")
+    angle.add_argument("--angle-apk", type=Path, help="Legacy offline import from the pinned AnglePlugin APK")
     parser.add_argument("--legacy", type=Path, default=ROOT / "build/legacy-release")
     parser.add_argument("--java", type=Path, help="Prepared server Java dir with java-N/android-ARCH.zip")
     parser.add_argument("--lwjgl3", type=Path, help="Optional directory with version subdirs (e.g. 3.3.3/) containing Android JARs and hashes.sha1")
@@ -55,7 +68,6 @@ def main():
         for name in ("lwjgl.jar", "lwjgl_util.jar", *(f"lwjgl-native-{abi}.jar" for abi in ABIS)):
             copy(args.legacy / "lwjgl2" / name, stage, f"lwjgl2/{name}")
         required = ("libgl4es_114.so", "libltw.so", "libopenal.so", "libfreetype.so")
-        angle = ("libEGL_angle.so", "libGLESv2_angle.so")
         for abi in ABIS:
             base = f"apk/lib/{abi}"
             for name in ("libglfw.so", "libmojoexec.so"):
@@ -70,11 +82,12 @@ def main():
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(apk.read(name))
         else:
-            local_angle = any((args.apk_libs / abi / name).exists() for abi in ABIS for name in angle)
+            local_angle = any((args.apk_libs / abi / name).exists() for abi in ABIS for name in ANGLE_LIBS)
             if local_angle and args.angle_apk:
                 parser.error("ANGLE supplied in both --apk-libs and --angle-apk")
+            inherited_angle = ANGLE_LIBS if local_angle and not args.angle else ()
             for abi in ABIS:
-                for name in required + (angle if local_angle else ()):
+                for name in required + inherited_angle:
                     copy(args.apk_libs / abi / name, stage, f"apk/lib/{abi}/{name}")
             notices = args.apk_libs / "notices"
             if notices.is_dir():
@@ -82,8 +95,24 @@ def main():
         if args.angle_apk:
             with zipfile.ZipFile(args.angle_apk) as apk:
                 for abi in ABIS:
-                    for name in angle:
+                    for name in ANGLE_LIBS:
                         (stage / f"apk/lib/{abi}/{name}").write_bytes(apk.read(f"lib/{abi}/{name}"))
+        if args.angle:
+            provenance = args.angle / "notices/ANGLE-source.txt"
+            revision = (ROOT / "modules/angle/REVISION").read_text().strip()
+            expected_source = f"https://github.com/google/angle/tree/{revision}"
+            if not provenance.is_file() or provenance.read_text().strip() != expected_source:
+                parser.error("ANGLE input does not match modules/angle/REVISION")
+            for abi in ABIS:
+                for name in ANGLE_LIBS:
+                    source = args.angle / abi / name
+                    try:
+                        check_angle_lib(source, abi)
+                    except (OSError, ValueError) as error:
+                        parser.error(str(error))
+                    copy(source, stage, f"apk/lib/{abi}/{name}")
+            for name in ("LICENSE-angle", "ANGLE-source.txt"):
+                copy(args.angle / "notices" / name, stage, f"notices/{name}")
         if args.sdl:
             for abi in ABIS:
                 base = f"apk/lib/{abi}"

@@ -15,7 +15,7 @@
 Корень не перелицензирует внешние модули. Локальная упаковка не считается
 готовой к открытой публикации: сначала проверяем лицензии и исходники бинарников.
 
-Локальные GLFW/LWJGL-релизы: стартовые Android JAR и SO LWJGL 3 импортированы из проверенных наборов r6; сборщик и патчи уже лежат в `modules/lwjgl3`. LTW взят из того же закреплённого APK, ANGLE — из [AnglePlugin](https://github.com/MojoLauncher/AnglePlugin/releases/tag/rel). Ссылки здесь описывают происхождение артефактов, а не источник загрузки RustMCLauncher.
+Локальные GLFW/LWJGL-релизы: стартовые Android JAR и SO LWJGL 3 импортированы из проверенных наборов r6; сборщик и патчи уже лежат в `modules/lwjgl3`. LTW взят из того же закреплённого APK, прежний ANGLE — из [AnglePlugin](https://github.com/MojoLauncher/AnglePlugin/releases/tag/rel). Ссылки здесь описывают происхождение артефактов, а не источник загрузки RustMCLauncher.
 
 SDL3: [MojoLauncher/MojoSDL @ b81efe99](https://github.com/MojoLauncher/MojoSDL/tree/b81efe99684acc5ec7e0ed94d941ac8e1c89bd42)
 (тот же снимок, что в теге `justicia-h1`), [zlib](modules/sdl3/LICENSE.txt).
@@ -27,3 +27,7 @@ MojoExec и Android NDK. Сборка не обращается к репози�
 из уже проверенного APK `justicia-h1` (см. compat выше); они пока не
 пересобирались из исходников. Они хранятся отдельно в `shader-tools/` релиза
 и не загружаются лаунчером из MojoLauncher.
+
+Новый ANGLE: [Google ANGLE @ d6a4b6da83](https://github.com/google/angle/tree/d6a4b6da8302982973ca2bd68357f505b28819e5),
+BSD-3-Clause. Рецепт и точная ревизия: [modules/angle](modules/angle/README.md).
+Лицензия копируется с собранными бинарниками.

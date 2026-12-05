@@ -11,6 +11,7 @@
 | `modules/lwjgl2` | LWJGL 2, Java и C | Ant + JDK 8 для Java/JNI, затем NDK |
 | `modules/lwjgl3` | Рецепт и Android-патчи к LWJGL 3 | Отдельный upstream-сборщик, не корневой CMake |
 | `modules/java8`, `modules/java17-25` | Рецепты и патчи для сборки OpenJDK | Исходники JVM отдельно, новые JRE здесь не собирались |
+| `modules/angle` | [ANGLE, GLES поверх Vulkan](modules/angle/README.md) | Отдельная GN-сборка для обеих ABI |
 | `modules/compat` | [GL4ES, OpenAL, FreeType](modules/compat/README.md) | Пока бинарники из известного APK для локального теста |
 
 Ориентиры и лицензии см. в [UPSTREAM.md](UPSTREAM.md).
@@ -50,7 +51,9 @@ python3 tools/package-release.py local-modern \
 
 - `--apk-libs`: подкаталоги `x86_64/` и `arm64-v8a/` с GL4ES, LTW, OpenAL и
   FreeType; можно добавить пару `libEGL_angle.so` и `libGLESv2_angle.so` для
-  обеих ABI. GLFW и JNI-мост берутся из `build/legacy-release/`.
+  обеих ABI. Лучше передать отдельный результат [сборки ANGLE](modules/angle/README.md)
+  через `--angle build/angle-release`. GLFW и JNI-мост берутся из
+  `build/legacy-release/`.
 - `--java`: готовые `java-N/android-{arm64,x86_64}.zip`; для Java 8 нужен
   комплект с AWT. Десктопные JRE сюда не входят.
 - `--lwjgl3`: `<версия>/` (например, `3.3.3/`) с Java JAR, Android native JAR
