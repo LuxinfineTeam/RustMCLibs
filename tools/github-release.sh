@@ -45,13 +45,14 @@ tools/build-legacy-awt.sh
 tools/build-sdl.sh
 GL4ES_EXTRA_PATCH="$PWD/modules/compat/patches/gl4es-android-derivatives.patch" \
     tools/build-gl4es-ndk.sh "$work/gl4es"
+tools/build-ltw.sh "${RUSTMCLIBS_LTW_SOURCE:-}" "$work/ltw"
 tools/build-angle.sh "${RUSTMCLIBS_ANGLE_SOURCE:?Set RUSTMCLIBS_ANGLE_SOURCE in release.local.env}" "$work/angle"
 
 out=$(mktemp -d "$PWD/dist/releases/$tag.XXXXXX")
 python3 tools/package-release.py "$tag" --dist "$out" \
     --input-runtime "${RUSTMCLIBS_INPUTS:?Set RUSTMCLIBS_INPUTS in release.local.env}" \
     --legacy-awt build/legacy-awt-release --sdl build/sdl-release --angle "$work/angle" \
-    --gl4es "$work/gl4es"
+    --gl4es "$work/gl4es" --ltw "$work/ltw"
 
 archive="RustMCLibs-$tag-android.zip"
 (cd "$out/$tag" && zip -qr -1 "../$archive" .)

@@ -15,7 +15,7 @@
 Корень не перелицензирует внешние модули. Локальная упаковка не считается
 готовой к открытой публикации: сначала проверяем лицензии и исходники бинарников.
 
-Локальные GLFW/LWJGL-релизы: стартовые Android JAR и SO LWJGL 3 импортированы из проверенных наборов r6; сборщик и патчи уже лежат в `modules/lwjgl3`. LTW взят из того же закреплённого APK, прежний ANGLE — из [AnglePlugin](https://github.com/MojoLauncher/AnglePlugin/releases/tag/rel). Ссылки здесь описывают происхождение артефактов, а не источник загрузки RustMCLauncher.
+Локальные GLFW/LWJGL-релизы: стартовые Android JAR и SO LWJGL 3 импортированы из проверенных наборов r6; сборщик и патчи уже лежат в `modules/lwjgl3`. Старые наборы брали LTW из того же закреплённого APK; новые релизы собирают [LTW из исходников](modules/ltw/README.md). Прежний ANGLE — из [AnglePlugin](https://github.com/MojoLauncher/AnglePlugin/releases/tag/rel). Ссылки здесь описывают происхождение артефактов, а не источник загрузки RustMCLauncher.
 
 SDL3: [MojoLauncher/MojoSDL @ b81efe99](https://github.com/MojoLauncher/MojoSDL/tree/b81efe99684acc5ec7e0ed94d941ac8e1c89bd42)
 (тот же снимок, что в теге `justicia-h1`), [zlib](modules/sdl3/LICENSE.txt).

@@ -48,6 +48,7 @@ def main():
     angle.add_argument("--angle", type=Path, help="Local output from tools/build-angle.sh")
     angle.add_argument("--angle-apk", type=Path, help="Legacy offline import from the pinned AnglePlugin APK")
     parser.add_argument("--dist", type=Path, default=ROOT / "dist", help="Parent for the staged runtime")
+    parser.add_argument("--ltw", type=Path, help="Local output from tools/build-ltw.sh")
     parser.add_argument("--gl4es", type=Path, help="Local output from tools/build-gl4es-ndk.sh")
     parser.add_argument("--legacy-awt", type=Path, help="Local output of tools/build-legacy-awt.sh")
     parser.add_argument("--legacy", type=Path, default=ROOT / "build/legacy-release")
@@ -96,7 +97,9 @@ def main():
         stage = Path(temp) / "release"
         for name in ("lwjgl.jar", "lwjgl_util.jar", *(f"lwjgl-native-{abi}.jar" for abi in ABIS)):
             copy(args.legacy / "lwjgl2" / name, stage, f"lwjgl2/{name}")
-        required = ("libltw.so", "libopenal.so", "libfreetype.so")
+        required = ("libopenal.so", "libfreetype.so")
+        if not args.ltw:
+            required += ("libltw.so",)
         if not args.gl4es:
             required += ("libgl4es_114.so",)
         for abi in ABIS:
@@ -128,6 +131,28 @@ def main():
                     parser.error(str(error))
                 copy(source, stage, f"apk/lib/{abi}/{source.name}")
             copy(ROOT / "modules/gl4es/LICENSE", stage, "notices/LICENSE-gl4es")
+        if args.ltw:
+            notices = args.ltw / "notices"
+            provenance = notices / "LTW-source.txt"
+            revision = (ROOT / "modules/ltw/REVISION").read_text().strip()
+            patch = notices / "LTW-unpack-alignment.patch"
+            expected_patch = (ROOT / "modules/ltw/unpack-alignment.patch").read_bytes()
+            expected_source = (
+                f"https://github.com/MojoLauncher/LTW/tree/{revision}\n"
+                f"LTW-unpack-alignment.patch sha256 {hashlib.sha256(expected_patch).hexdigest()}"
+            )
+            if (not provenance.is_file() or provenance.read_text().strip() != expected_source
+                    or not patch.is_file() or patch.read_bytes() != expected_patch):
+                parser.error("LTW input does not match the pinned revision and patch")
+            for abi in ABIS:
+                source = args.ltw / abi / "libltw.so"
+                try:
+                    check_android_lib(source, abi)
+                except (OSError, ValueError) as error:
+                    parser.error(str(error))
+                copy(source, stage, f"apk/lib/{abi}/{source.name}")
+            for name in ("LTW-source.txt", "LICENSE-ltw", patch.name):
+                copy(notices / name, stage, f"notices/{name}")
         if args.angle_apk:
             with zipfile.ZipFile(args.angle_apk) as apk:
                 for abi in ABIS:

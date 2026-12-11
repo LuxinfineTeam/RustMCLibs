@@ -681,12 +681,26 @@ GLenum swizzle_internalformat(GLenum *internalformat, GLenum format, GLenum type
                 sret = ret = GL_RGBA;
             }
             break;
+        case GL_DEPTH_COMPONENT24:
+            // Map the desktop storage enum to GLES 2's unsized depth format.
+            if(hardext.depthtex && format == GL_DEPTH_COMPONENT)
+                sret = ret = GL_DEPTH_COMPONENT;
+            else
+                sret = ret = GL_RGBA;
+            break;
         case GL_DEPTH_COMPONENT32:
             if(hardext.depthtex) {
                 sret = ret = GL_DEPTH_COMPONENT;
             } else {
                 sret = ret = GL_RGBA;
             }
+            break;
+        case GL_DEPTH_STENCIL:
+            if(hardext.depthtex && hardext.depthstencil &&
+               format == GL_DEPTH_STENCIL && type == GL_UNSIGNED_INT_24_8)
+                sret = ret = GL_DEPTH_STENCIL;
+            else
+                sret = ret = GL_RGBA;
             break;
         case GL_DEPTH24_STENCIL8:
             if(hardext.depthtex) {

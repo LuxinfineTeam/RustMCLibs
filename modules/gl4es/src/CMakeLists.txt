@@ -138,6 +138,10 @@ SET(GL_H
 
 set_source_files_properties(gl/build_info.c PROPERTIES OBJECT_OUTPUTS "dummy.c")
 
+if(ANDROID AND NOT NO_LOADER)
+    list(APPEND GL_SRC glx/egl_android.c)
+endif()
+
 if(${CMAKE_SYSTEM_NAME} MATCHES "Linux" AND NOT NO_LOADER)
     include_directories(glx)
 #    aux_source_directory(glx GLX_SOURCES)
