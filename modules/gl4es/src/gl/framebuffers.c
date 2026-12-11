@@ -419,6 +419,60 @@ int GetAttachmentLevel(glframebuffer_t* fb, GLenum attachment) {
     return 0;
 }
 
+// A combined attachment changes two slots. Inspect each independently:
+// either may have been replaced since the last combined attach.
+static gltexture_t* get_attached_texture(glframebuffer_t* fb, GLenum attachment)
+{
+    GLuint name = GetAttachment(fb, attachment);
+    GLenum type = GetAttachmentType(fb, attachment);
+    return name && type != GL_RENDERBUFFER ? gl4es_getTexture(type, name) : NULL;
+}
+
+static void update_depth_stencil_binding(glframebuffer_t* fb, gltexture_t* tex)
+{
+    if (!tex || tex->binded_fbo != fb->id)
+        return;
+
+    const bool depth = get_attached_texture(fb, GL_DEPTH_ATTACHMENT) == tex;
+    const bool stencil = get_attached_texture(fb, GL_STENCIL_ATTACHMENT) == tex;
+    if (depth && stencil)
+        tex->binded_attachment = GL_DEPTH_STENCIL_ATTACHMENT;
+    else if (depth)
+        tex->binded_attachment = GL_DEPTH_ATTACHMENT;
+    else if (stencil)
+        tex->binded_attachment = GL_STENCIL_ATTACHMENT;
+    else
+    {
+        tex->binded_attachment = 0;
+        tex->binded_fbo = 0;
+    }
+}
+
+#ifdef __ANDROID__
+static bool refresh_swiftshader_packed_attachment(GLenum target, glframebuffer_t* fb,
+                                                  gltexture_t* tex)
+{
+    if (!(hardext.vendor & VEND_SWIFTSHADER) || !fb->id ||
+        !tex || tex->format != GL_DEPTH_STENCIL ||
+        GetAttachmentType(fb, GL_DEPTH_ATTACHMENT) != GL_TEXTURE_2D ||
+        GetAttachmentType(fb, GL_STENCIL_ATTACHMENT) != GL_TEXTURE_2D ||
+        GetAttachment(fb, GL_DEPTH_ATTACHMENT) != tex->texture ||
+        GetAttachment(fb, GL_STENCIL_ATTACHMENT) != tex->texture)
+        return false;
+
+    // SwiftShader can leave this valid pair unsupported after replacing a
+    // renderbuffer. Clear the two native slots together before installing the
+    // pair the application requested; don't alter the wrapper's bookkeeping.
+    LOAD_GLES2_OR_OES(glFramebufferRenderbuffer);
+    LOAD_GLES2_OR_OES(glFramebufferTexture2D);
+    gles_glFramebufferRenderbuffer(target, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
+    gles_glFramebufferRenderbuffer(target, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+    gles_glFramebufferTexture2D(target, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, tex->glname, 0);
+    gles_glFramebufferTexture2D(target, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, tex->glname, 0);
+    return true;
+}
+#endif
+
 void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level) {
     DBG(printf("glFramebufferTexture2D(%s, %s, %s, %u, %i) glstate->fbo.current_fb=%d (draw=%d, read=%d)\n", PrintEnum(target), PrintEnum(attachment), PrintEnum(textarget), texture, level, glstate->fbo.current_fb->id, glstate->fbo.fbo_draw->id, glstate->fbo.fbo_read->id);)
     static GLuint scrap_tex = 0;
@@ -531,35 +585,51 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
         }
     }
     
-    GLenum ntarget = ReadDraw_Push(target);
-
-    GLuint old_attachment = GetAttachment(fb, attachment);
-    GLuint old_attachment_type = GetAttachmentType(fb, attachment);
-    if(old_attachment) {
-        gltexture_t* old = gl4es_getTexture(old_attachment_type, old_attachment);
-        if(old) {
-            DBG(printf("Detach Texture %d from FBO %d as Attachement %s\n", old->glname, old->binded_fbo, PrintEnum(old->binded_attachment));)
-            old->binded_fbo = 0;
-            old->binded_attachment = 0;
-        } else {
-            DBG(printf("Old attachement %s for FBO %d not found in textures\n", PrintEnum(attachment), fb->id);)
-        }
-    }
-
-    if(tex) {
-        DBG(printf("Attach Texture %d to FBO %d as Attachement %s\n", tex->glname, fb->id, PrintEnum(attachment));)
-        tex->binded_fbo = fb->id;
-        tex->binded_attachment = attachment;
-    }
-
-    if ((old_attachment_type == textarget) && (old_attachment == (tex?tex->texture:texture)))
+    const bool combined = attachment == GL_DEPTH_STENCIL_ATTACHMENT;
+    const bool depthStencil = combined || attachment == GL_DEPTH_ATTACHMENT ||
+                              attachment == GL_STENCIL_ATTACHMENT;
+    if (depthStencil && level != 0)
     {
-        // no need to reattach
+        // The GLES depth/stencil emulation handles level zero only.
         noerrorShim();
         return;
     }
 
-    SetAttachment(fb, attachment, textarget, tex?tex->texture:texture, level);
+    GLuint name = tex ? tex->texture : texture;
+    if (GetAttachmentType(fb, attachment) == textarget &&
+        GetAttachment(fb, attachment) == name &&
+        GetAttachmentLevel(fb, attachment) == level &&
+        (!combined || (GetAttachmentType(fb, GL_STENCIL_ATTACHMENT) == textarget &&
+                       GetAttachment(fb, GL_STENCIL_ATTACHMENT) == name)))
+    {
+        noerrorShim();
+        return;
+    }
+
+    gltexture_t* old = get_attached_texture(fb, attachment);
+    gltexture_t* oldStencil = combined ? get_attached_texture(fb, GL_STENCIL_ATTACHMENT) : NULL;
+    SetAttachment(fb, attachment, textarget, name, level);
+    if (depthStencil)
+    {
+        update_depth_stencil_binding(fb, old);
+        if (oldStencil != old)
+            update_depth_stencil_binding(fb, oldStencil);
+    }
+    else if (old && old->binded_fbo == fb->id && old->binded_attachment == attachment)
+    {
+        old->binded_fbo = 0;
+        old->binded_attachment = 0;
+    }
+
+    if (tex)
+    {
+        tex->binded_fbo = fb->id;
+        tex->binded_attachment = attachment;
+        if (depthStencil)
+            update_depth_stencil_binding(fb, tex);
+    }
+
+    GLenum ntarget = ReadDraw_Push(target);
 
     if(attachment>=GL_COLOR_ATTACHMENT0 && attachment<(GL_COLOR_ATTACHMENT0+hardext.maxcolorattach) && tex) {
         int oldactive = glstate->texture.active;
@@ -596,7 +666,6 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
 
     if(attachment==GL_DEPTH_ATTACHMENT /*&& hardext.depthtex==0*/) {
         noerrorShim();
-        if (level!=0) return;
         if(hardext.depthtex && (tex || !texture)) {
             // depth texture supported!
             //check if texture needs to be re-created as true depth texture
@@ -619,7 +688,10 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
                 if(oldactive) gles_glActiveTexture(GL_TEXTURE0+oldactive);
             }
             // bind the depth texture...
-            gles_glFramebufferTexture2D(ntarget, attachment, GL_TEXTURE_2D, texture, 0);
+#ifdef __ANDROID__
+            if (!refresh_swiftshader_packed_attachment(ntarget, fb, tex))
+#endif
+                gles_glFramebufferTexture2D(ntarget, attachment, GL_TEXTURE_2D, texture, 0);
         } else {
             // let's create a renderbuffer and attach it instead of the (presumably) depth texture
             if(tex && !tex->renderdepth) {
@@ -636,7 +708,6 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
     }
     if(attachment==GL_STENCIL_ATTACHMENT /*&& hardext.depthtex==0*/) {
         noerrorShim();
-        if (level!=0) return;
         // this one is tricky, as it can be GL_DEPTH_STENCIL with DEPTH+DEPTH_STENCIL extension of GL_STENCIL_INDEX8 with STENCIL extension
         // and having DEPTH+DEPTH_STENCIL extension doesn't grant STENCIL8 texture extension!
         if((tex || !texture) && (hardext.stenciltex || (hardext.depthtex && hardext.depthstencil))) {
@@ -685,7 +756,10 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
                 }
             }
             // bind the stencil texture...
-            gles_glFramebufferTexture2D(ntarget, attachment, GL_TEXTURE_2D, texture, 0);
+#ifdef __ANDROID__
+            if (!refresh_swiftshader_packed_attachment(ntarget, fb, tex))
+#endif
+                gles_glFramebufferTexture2D(ntarget, attachment, GL_TEXTURE_2D, texture, 0);
         } else {
             // let's create a renderbuffer and attach it instead of the (presumably) stencil texture
             if(tex && !tex->renderstencil) {
@@ -702,7 +776,6 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
     }
     if(attachment==GL_DEPTH_STENCIL_ATTACHMENT /*&& hardext.depthtex==0*/) {
         noerrorShim();
-        if (level!=0) return;
         // let's create a renderbuffer and attach it instead of the (presumably) depth texture
         if(hardext.depthstencil /*&& !(hardext.depthtex && tex)*/) {
             if(hardext.depthtex && (tex || !texture)) {
@@ -723,8 +796,13 @@ void gl4es_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum texta
                     if (oldtex!=tex->glname) gles_glBindTexture(GL_TEXTURE_2D, oldtex);
                     if(oldactive) gles_glActiveTexture(GL_TEXTURE0+oldactive);
                 }
-                gles_glFramebufferTexture2D(ntarget, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
-                gles_glFramebufferTexture2D(ntarget, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+#ifdef __ANDROID__
+                if (!refresh_swiftshader_packed_attachment(ntarget, fb, tex))
+#endif
+                {
+                    gles_glFramebufferTexture2D(ntarget, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+                    gles_glFramebufferTexture2D(ntarget, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+                }
             } else {
                 if(tex && !tex->renderdepth) {
                     gl4es_glGenRenderbuffers(1, &tex->renderdepth);
@@ -919,7 +997,15 @@ void gl4es_glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum re
         return;
     }
 
+    gltexture_t* old = get_attached_texture(fb, attachment);
     SetAttachment(fb, attachment, GL_RENDERBUFFER, renderbuffer, 0);
+    if (attachment == GL_DEPTH_ATTACHMENT || attachment == GL_STENCIL_ATTACHMENT)
+        update_depth_stencil_binding(fb, old);
+    else if (old && old->binded_fbo == fb->id && old->binded_attachment == attachment)
+    {
+        old->binded_fbo = 0;
+        old->binded_attachment = 0;
+    }
 
     /*if ((glstate->fbo.current_fb!=0) && (renderbuffer==0)) {
         //Hack, avoid unbind a renderbuffer on a framebuffer...
@@ -1402,41 +1488,57 @@ void gl4es_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
     if(srcX1==srcX0 || srcY1==srcY0)
         return; // nothing to draw
 
-    GLuint texture = (glstate->fbo.fbo_read->id==0 && glstate->fbo.mainfbo_fbo)?glstate->fbo.mainfbo_tex:glstate->fbo.fbo_read->color[0];
-
-    int created = (texture==0 || (glstate->fbo.fbo_read==glstate->fbo.fbo_draw));
-    int oldtex = glstate->texture.active;
-    if (oldtex)
-        gl4es_glActiveTexture(GL_TEXTURE0);
+    const glframebuffer_t* read = glstate->fbo.fbo_read;
+    const bool usesMainTexture = read->id == 0 && glstate->fbo.mainfbo_fbo;
+    const GLuint attachment = read->t_color[0] == GL_TEXTURE_2D ? read->color[0] : 0;
+    gltexture_t* sourceTexture = attachment ? gl4es_getTexture(GL_TEXTURE_2D, attachment) : NULL;
+    const bool created = (!usesMainTexture && !sourceTexture) || read == glstate->fbo.fbo_draw;
+    GLuint texture = 0;
+    GLuint glname;
     float nwidth, nheight;
+
+    const int oldactive = glstate->texture.active;
+    if (oldactive)
+        gl4es_glActiveTexture(GL_TEXTURE0);
+
     if (created) {
-        gltexture_t *old = glstate->texture.bound[ENABLED_TEX2D][glstate->texture.active];
+        const GLint x = srcX0 < srcX1 ? srcX0 : srcX1;
+        const GLint y = srcY0 < srcY1 ? srcY0 : srcY1;
+        const int64_t width = (int64_t)(srcX0 < srcX1 ? srcX1 : srcX0) - x;
+        const int64_t height = (int64_t)(srcY0 < srcY1 ? srcY1 : srcY0) - y;
+        if (width > hardext.maxsize || height > hardext.maxsize) {
+            if (oldactive)
+                gl4es_glActiveTexture(GL_TEXTURE0 + oldactive);
+            errorShim(GL_INVALID_VALUE);
+            return;
+        }
+
+        // A renderbuffer is not a sampleable texture, even when its numeric
+        // name coincides with a texture's. Stage the read framebuffer's color
+        // and use its copied dimensions, not the empty wrapper texture record.
+        const GLuint oldTexture = glstate->texture.bound[0][ENABLED_TEX2D]->texture;
         gl4es_glGenTextures(1, &texture);
         gl4es_glBindTexture(GL_TEXTURE_2D, texture);
         gl4es_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         gl4es_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        gl4es_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (filter==GL_LINEAR)?GL_LINEAR:GL_NEAREST);
-        gl4es_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (filter==GL_LINEAR)?GL_LINEAR:GL_NEAREST);
-        gl4es_glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, srcX0, srcY0, srcX1-srcX0, srcY1-srcY0, 0);
-        srcX1-=srcX0; srcX0=0.f;
-        srcY1-=srcY0; srcY0=0.f;
-        gl4es_glBindTexture(GL_TEXTURE_2D, old->texture);
-    }
-    GLenum glname = texture;
-    if(texture==glstate->fbo.mainfbo_tex) {
+        const GLint sampling = filter == GL_LINEAR ? GL_LINEAR : GL_NEAREST;
+        gl4es_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampling);
+        gl4es_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampling);
+        gl4es_glCopyTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, x, y, (GLsizei)width, (GLsizei)height, 0);
+        glname = glstate->texture.bound[0][ENABLED_TEX2D]->glname;
+        gl4es_glBindTexture(GL_TEXTURE_2D, oldTexture);
+        srcX0 -= x; srcX1 -= x;
+        srcY0 -= y; srcY1 -= y;
+        nwidth = width;
+        nheight = height;
+    } else if (usesMainTexture) {
+        glname = glstate->fbo.mainfbo_tex;
         nwidth = glstate->fbo.mainfbo_nwidth;
         nheight = glstate->fbo.mainfbo_nheight;
     } else {
-        gltexture_t *tex = gl4es_getTexture(GL_TEXTURE_2D, texture);
-        if(tex) {
-            nwidth = tex->nwidth;
-            nheight = tex->nheight;
-            glname = tex->glname;
-        } else {
-            // not good if here!
-            nwidth = srcX1;
-            nheight = srcY1;
-        }
+        glname = sourceTexture->glname;
+        nwidth = sourceTexture->nwidth;
+        nheight = sourceTexture->nheight;
     }
     float srcW = srcX1-srcX0;
     float srcH = srcY1-srcY0;
@@ -1463,8 +1565,8 @@ void gl4es_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
     if(created) {
         gl4es_glDeleteTextures(1, &texture);
     }
-    if(oldtex)
-        gl4es_glActiveTexture(GL_TEXTURE0+oldtex);
+    if(oldactive)
+        gl4es_glActiveTexture(GL_TEXTURE0+oldactive);
 
 }
 

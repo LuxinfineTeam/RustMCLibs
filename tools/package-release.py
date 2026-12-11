@@ -135,15 +135,18 @@ def main():
             notices = args.ltw / "notices"
             provenance = notices / "LTW-source.txt"
             revision = (ROOT / "modules/ltw/REVISION").read_text().strip()
-            patch = notices / "LTW-unpack-alignment.patch"
-            expected_patch = (ROOT / "modules/ltw/unpack-alignment.patch").read_bytes()
-            expected_source = (
-                f"https://github.com/MojoLauncher/LTW/tree/{revision}\n"
-                f"LTW-unpack-alignment.patch sha256 {hashlib.sha256(expected_patch).hexdigest()}"
-            )
-            if (not provenance.is_file() or provenance.read_text().strip() != expected_source
-                    or not patch.is_file() or patch.read_bytes() != expected_patch):
-                parser.error("LTW input does not match the pinned revision and patch")
+            patches = sorted((ROOT / "modules/ltw").glob("*.patch"))
+            source_lines = [f"https://github.com/MojoLauncher/LTW/tree/{revision}"]
+            patch_names = []
+            for patch in patches:
+                name = f"LTW-{patch.name}"
+                patch_names.append(name)
+                expected_patch = patch.read_bytes()
+                if not (notices / name).is_file() or (notices / name).read_bytes() != expected_patch:
+                    parser.error(f"LTW input does not match local patch {patch.name}")
+                source_lines.append(f"{name} sha256 {hashlib.sha256(expected_patch).hexdigest()}")
+            if not provenance.is_file() or provenance.read_text().splitlines() != source_lines:
+                parser.error("LTW input does not match the pinned revision and patch series")
             for abi in ABIS:
                 source = args.ltw / abi / "libltw.so"
                 try:
@@ -151,7 +154,7 @@ def main():
                 except (OSError, ValueError) as error:
                     parser.error(str(error))
                 copy(source, stage, f"apk/lib/{abi}/{source.name}")
-            for name in ("LTW-source.txt", "LICENSE-ltw", patch.name):
+            for name in ("LTW-source.txt", "LICENSE-ltw", *patch_names):
                 copy(notices / name, stage, f"notices/{name}")
         if args.angle_apk:
             with zipfile.ZipFile(args.angle_apk) as apk:

@@ -403,6 +403,11 @@ void GetHardwareExtensions(int notest)
         hardext.vendor = VEND_ARM;
     else if(strstr(vendor, "Imagination Technologies"))
         hardext.vendor = VEND_IMGTEC;
+#ifdef __ANDROID__
+    const char* renderer = (const char*)gles_glGetString(GL_RENDERER);
+    if(renderer && strstr(renderer, "SwiftShader"))
+        hardext.vendor |= VEND_SWIFTSHADER;
+#endif
     if(hardext.esversion>1) {
         if(testGLSL("#version 120", 1))
             hardext.glsl120 = 1;

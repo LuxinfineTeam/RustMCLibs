@@ -6,8 +6,13 @@ source_dir=${1:-}
 out=$(realpath -m "${2:-$root/build/ltw-release}")
 ndk=$(realpath "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to an Android NDK directory}")
 revision=$(cat "$root/modules/ltw/REVISION")
-ltw_patch="$root/modules/ltw/unpack-alignment.patch"
-patch_sha=$(sha256sum "$ltw_patch" | cut -d' ' -f1)
+export LC_ALL=C
+ltw_patches=("$root"/modules/ltw/*.patch)
+patch_manifest=''
+for ltw_patch in "${ltw_patches[@]}"; do
+    patch_sha=$(sha256sum "$ltw_patch" | cut -d' ' -f1)
+    printf -v patch_manifest '%sLTW-%s sha256 %s\n' "$patch_manifest" "${ltw_patch##*/}" "$patch_sha"
+done
 jobs=${RUSTMC_BUILD_JOBS:-2}
 source_native=ltw/src/main/tinywrapper
 checkout=''
@@ -31,7 +36,7 @@ if [[ -z "$source_dir" ]]; then
     fi
 fi
 source_dir=$(realpath "$source_dir")
-cache_key=$(printf '%s\n' "$source_dir" "$ndk" "$revision" "$patch_sha" | sha256sum | cut -c1-16)
+cache_key=$(printf '%s\n' "$source_dir" "$ndk" "$revision" "$patch_manifest" | sha256sum | cut -c1-16)
 build_root=$(realpath -m "${RUSTMC_LTW_BUILD_DIR:-$root/build/ltw-work/cmake-$cache_key}")
 [[ $(git -C "$source_dir" rev-parse HEAD) == "$revision" ]] || {
     echo "Expected LTW at $revision" >&2
@@ -51,7 +56,9 @@ SOURCE_DATE_EPOCH=$(git -C "$source_dir" show -s --format=%ct "$revision")
 mkdir -p "$build_root/source" "$(dirname "$out")"
 git -C "$source_dir" archive "$revision" "$source_native" | tar -xf - -C "$build_root/source"
 patched_source="$build_root/source/$source_native"
-patch --batch -d "$patched_source" -p1 < "$ltw_patch"
+for ltw_patch in "${ltw_patches[@]}"; do
+    patch --batch -d "$patched_source" -p1 < "$ltw_patch"
+done
 stage=$(mktemp -d "$(dirname "$out")/.ltw-stage.XXXXXX")
 for abi in x86_64 arm64-v8a; do
     build="$build_root/$abi"
@@ -64,9 +71,11 @@ for abi in x86_64 arm64-v8a; do
     "$llvm/llvm-strip" --strip-unneeded "$stage/$abi/libltw.so"
 done
 install -D -m 644 "$source_dir/LICENSE" "$stage/notices/LICENSE-ltw"
-install -D -m 644 "$ltw_patch" "$stage/notices/LTW-unpack-alignment.patch"
-printf 'https://github.com/MojoLauncher/LTW/tree/%s\nLTW-unpack-alignment.patch sha256 %s\n' \
-    "$revision" "$patch_sha" > "$stage/notices/LTW-source.txt"
+for ltw_patch in "${ltw_patches[@]}"; do
+    install -D -m 644 "$ltw_patch" "$stage/notices/LTW-${ltw_patch##*/}"
+done
+printf 'https://github.com/MojoLauncher/LTW/tree/%s\n%s' \
+    "$revision" "$patch_manifest" > "$stage/notices/LTW-source.txt"
 mv -T -- "$stage" "$out"
 stage=''
 printf '%s\n' "$out"
