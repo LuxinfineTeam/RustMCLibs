@@ -10,6 +10,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+from ltw_source_info import source_info as ltw_source_info
+
 ROOT = Path(__file__).resolve().parents[1]
 ABIS = {"x86_64": "x86_64", "arm64-v8a": "arm64"}
 ANGLE_LIBS = ("libEGL_angle.so", "libGLESv2_angle.so")
@@ -134,19 +136,8 @@ def main():
         if args.ltw:
             notices = args.ltw / "notices"
             provenance = notices / "LTW-source.txt"
-            revision = (ROOT / "modules/ltw/REVISION").read_text().strip()
-            patches = sorted((ROOT / "modules/ltw").glob("*.patch"))
-            source_lines = [f"https://github.com/MojoLauncher/LTW/tree/{revision}"]
-            patch_names = []
-            for patch in patches:
-                name = f"LTW-{patch.name}"
-                patch_names.append(name)
-                expected_patch = patch.read_bytes()
-                if not (notices / name).is_file() or (notices / name).read_bytes() != expected_patch:
-                    parser.error(f"LTW input does not match local patch {patch.name}")
-                source_lines.append(f"{name} sha256 {hashlib.sha256(expected_patch).hexdigest()}")
-            if not provenance.is_file() or provenance.read_text().splitlines() != source_lines:
-                parser.error("LTW input does not match the pinned revision and patch series")
+            if not provenance.is_file() or provenance.read_text(encoding="ascii") != ltw_source_info():
+                parser.error("LTW input does not match the current local source tree")
             for abi in ABIS:
                 source = args.ltw / abi / "libltw.so"
                 try:
@@ -154,7 +145,7 @@ def main():
                 except (OSError, ValueError) as error:
                     parser.error(str(error))
                 copy(source, stage, f"apk/lib/{abi}/{source.name}")
-            for name in ("LTW-source.txt", "LICENSE-ltw", *patch_names):
+            for name in ("LTW-source.txt", "LICENSE-ltw"):
                 copy(notices / name, stage, f"notices/{name}")
         if args.angle_apk:
             with zipfile.ZipFile(args.angle_apk) as apk:

@@ -32,6 +32,10 @@ if (( $# == 1 )); then
     gh auth status --hostname github.com
 fi
 
+angle_source=${RUSTMCLIBS_ANGLE_SOURCE:-$HOME/.local/share/RustMCLibs/angle-work/angle}
+[[ -x "$angle_source/buildtools/linux64/gn" ]] ||
+    die "ANGLE environment is missing at $angle_source. See modules/angle/README.md."
+
 mkdir -p build dist/releases
 exec 9>build/github-release.lock
 flock -n 9 || die 'Another release build is running.'
@@ -39,17 +43,31 @@ work=$(mktemp -d "$PWD/build/github-release.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export TMPDIR="$work"
 
-tools/test-input-queues.sh
-tools/build-legacy.sh
-tools/build-legacy-awt.sh
-tools/build-sdl.sh
-GL4ES_EXTRA_PATCH="$PWD/modules/compat/patches/gl4es-android-derivatives.patch" \
-    tools/build-gl4es-ndk.sh "$work/gl4es"
-tools/build-ltw.sh "${RUSTMCLIBS_LTW_SOURCE:-}" "$work/ltw"
-tools/build-angle.sh "${RUSTMCLIBS_ANGLE_SOURCE:?Set RUSTMCLIBS_ANGLE_SOURCE in release.local.env}" "$work/angle"
+mkdir -p build/release-logs
+logs=$(mktemp -d "$PWD/build/release-logs/$tag.XXXXXX")
+run_stage() {
+    local label=$1 rc
+    shift
+    printf '[%s] ' "$label"
+    if "$@" >"$logs/$label.log" 2>&1; then
+        printf 'OK\n'
+    else
+        rc=$?
+        printf 'FAILED (%s). Log: %s\n' "$rc" "$logs/$label.log" >&2
+        tail -n 16 "$logs/$label.log" >&2
+        return "$rc"
+    fi
+}
+run_stage queues tools/test-input-queues.sh
+run_stage legacy tools/build-legacy.sh
+run_stage legacy-awt tools/build-legacy-awt.sh
+run_stage sdl tools/build-sdl.sh
+run_stage gl4es tools/build-gl4es-ndk.sh "$work/gl4es"
+run_stage ltw tools/build-ltw.sh "$work/ltw"
+run_stage angle tools/build-angle.sh "$angle_source" "$work/angle"
 
 out=$(mktemp -d "$PWD/dist/releases/$tag.XXXXXX")
-python3 tools/package-release.py "$tag" --dist "$out" \
+run_stage package python3 tools/package-release.py "$tag" --dist "$out" \
     --input-runtime "${RUSTMCLIBS_INPUTS:?Set RUSTMCLIBS_INPUTS in release.local.env}" \
     --legacy-awt build/legacy-awt-release --sdl build/sdl-release --angle "$work/angle" \
     --gl4es "$work/gl4es" --ltw "$work/ltw"

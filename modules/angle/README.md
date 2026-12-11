@@ -5,19 +5,21 @@
 Именно эта операция ломала автоматическую иконку мира и снимки Minecraft 26.3
 с прежним ANGLE.
 
-ANGLE не входит в корневой CMake. На Linux с Ninja и `depot_tools` в PATH
-подготовь отдельную рабочую папку, например `build/angle-work`:
+Исходники и зависимости ANGLE остаются в закреплённом upstream checkout, отдельно от модулей RustMCLibs.
+Синхронизируй их один раз в постоянную папку вне `build/`:
 
 ```bash
+mkdir -p "$HOME/.local/share/RustMCLibs/angle-work"
+cd "$HOME/.local/share/RustMCLibs/angle-work"
 gclient config --name angle --unmanaged https://chromium.googlesource.com/angle/angle.git
 printf '\ntarget_os = ["android"]\n' >> .gclient
 gclient sync --no-history --revision angle@d6a4b6da8302982973ca2bd68357f505b28819e5
 ```
 
-Затем из корня RustMCLibs:
+Из корня RustMCLibs:
 
 ```bash
-RUSTMC_BUILD_JOBS=2 tools/build-angle.sh build/angle-work/angle
+RUSTMC_BUILD_JOBS=2 tools/build-angle.sh "$HOME/.local/share/RustMCLibs/angle-work/angle"
 ```
 
 Комплект `build/angle-release` содержит пару EGL/GLES для x86_64 и ARM64

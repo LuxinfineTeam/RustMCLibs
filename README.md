@@ -40,17 +40,16 @@
 JAVA_HOME="/path/to/jdk8"
 ANDROID_NDK_HOME="$HOME/Android/Sdk/ndk/30.0.16248370"
 ANDROID_JAR="$HOME/Android/Sdk/platforms/android-35/android.jar"
-RUSTMCLIBS_ANGLE_SOURCE="$PWD/build/angle-work/angle"
-# Опционально: RUSTMCLIBS_LTW_SOURCE="$PWD/build/ltw-work/source"
+RUSTMCLIBS_ANGLE_SOURCE="$HOME/.local/share/RustMCLibs/angle-work/angle"
 RUSTMCLIBS_INPUTS="/path/to/prepared-runtime"
 RUSTMC_BUILD_JOBS=2
 ```
 
 Нужны CMake, Ninja, Ant (либо путь к нему в `ANT`), Python 3.11+ и `zip`.
-[ANGLE синхронизируется один раз](modules/angle/README.md).
+[ANGLE синхронизируется один раз](modules/angle/README.md). Подробный вывод сборки хранится в `build/release-logs/`.
 В `RUSTMCLIBS_INPUTS` ожидаются готовые `apk/lib/<ABI>/`, `java/`, `lwjgl3/`,
 `shader-tools/<ABI>/` и, при наличии, `notices/`.
-GL4ES и LTW релизный скрипт собирает из исходников для обеих Android ABI.
+GL4ES и LTW релизный скрипт собирает из исходников для обеих Android ABI. Наши правки уже в исходниках модулей; патчи при сборке не накатываются.
 Готовые `libgl4es_114.so` и `libltw.so` во входном наборе не нужны.
 [Рецепт и закреплённая ревизия LTW](modules/ltw/README.md).
 

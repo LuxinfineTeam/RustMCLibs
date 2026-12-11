@@ -528,7 +528,8 @@ char* ConvertShader(const char* pEntry, int isVertex, shaderconv_need_t *need)
   "float dFdy(float p) {return 0.0001;}\nvec2 dFdy(vec2 p) {return vec2(0.0001);}\nvec3 dFdy(vec3 p) {return vec3(0.0001);}\n"
   "float fwidth(float p) {return abs(dFdx(p))+abs(dFdy(p));}\nvec2 fwidth(vec2 p) {return abs(dFdx(p))+abs(dFdy(p));}\n"
   "vec3 fwidth(vec3 p) {return abs(dFdx(p))+abs(dFdy(p));}\n";
-  if (derivatives) {
+  // Desktop GLSL and GLSL ES 300+ already have the derivative built-ins.
+  if (!isVertex && derivatives && versionHeader == 0) {
     /* If #extension is used, it should be placed before the second line of the header. */
     if(hardext.derivatives)
       Tmp = InplaceInsert(GetLine(Tmp, 1), GLESUseDerivative, Tmp, &tmpsize);

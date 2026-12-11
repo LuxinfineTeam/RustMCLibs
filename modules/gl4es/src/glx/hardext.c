@@ -53,6 +53,31 @@ static int testGLSL(const char* version, int uniformLoc) {
     return compiled;
 }
 
+#ifdef __ANDROID__
+/* Some Android GLES translators omit the extension from GL_EXTENSIONS
+ * but accept it when enabled explicitly in a GLSL ES 100 shader. */
+static int testStandardDerivatives(void) {
+    LOAD_GLES2(glCreateShader);
+    LOAD_GLES2(glShaderSource);
+    LOAD_GLES2(glCompileShader);
+    LOAD_GLES2(glGetShaderiv);
+    LOAD_GLES2(glDeleteShader);
+
+    GLuint shader = gles_glCreateShader(GL_FRAGMENT_SHADER);
+    const char* source =
+        "#version 100\n"
+        "#extension GL_OES_standard_derivatives : enable\n"
+        "precision mediump float;\n"
+        "void main() { gl_FragColor = vec4(dFdx(gl_FragCoord.x)); }\n";
+    GLint compiled = 0;
+    gles_glShaderSource(shader, 1, &source, NULL);
+    gles_glCompileShader(shader);
+    gles_glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    gles_glDeleteShader(shader);
+    return compiled;
+}
+#endif
+
 static int testTextureCubeLod() {
     LOAD_GLES2(glCreateShader);
     LOAD_GLES2(glShaderSource);
@@ -345,6 +370,10 @@ void GetHardwareExtensions(int notest)
         gles_glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &hardext.maxvattrib);
         SHUT_LOGD("Max vertex attrib: %d\n", hardext.maxvattrib);
         S("GL_OES_standard_derivatives ", derivatives, 1);
+#ifdef __ANDROID__
+        if (!hardext.derivatives)
+            hardext.derivatives = testStandardDerivatives();
+#endif
         S("GL_OES_get_program ", prgbinary, 1);
         if(hardext.prgbinary) {
             gles_glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS_OES, &hardext.prgbin_n);
