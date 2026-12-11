@@ -28,7 +28,7 @@ def copy(source, root, name):
     shutil.copyfile(source, out)
 
 
-def check_angle_lib(path, abi):
+def check_android_lib(path, abi):
     with path.open("rb") as f:
         header = f.read(20)
     expected_machine = {"x86_64": 62, "arm64-v8a": 183}[abi]
@@ -48,6 +48,7 @@ def main():
     angle.add_argument("--angle", type=Path, help="Local output from tools/build-angle.sh")
     angle.add_argument("--angle-apk", type=Path, help="Legacy offline import from the pinned AnglePlugin APK")
     parser.add_argument("--dist", type=Path, default=ROOT / "dist", help="Parent for the staged runtime")
+    parser.add_argument("--gl4es", type=Path, help="Local output from tools/build-gl4es-ndk.sh")
     parser.add_argument("--legacy-awt", type=Path, help="Local output of tools/build-legacy-awt.sh")
     parser.add_argument("--legacy", type=Path, default=ROOT / "build/legacy-release")
     parser.add_argument("--java", type=Path, help="Prepared server Java dir with java-N/android-ARCH.zip")
@@ -95,7 +96,9 @@ def main():
         stage = Path(temp) / "release"
         for name in ("lwjgl.jar", "lwjgl_util.jar", *(f"lwjgl-native-{abi}.jar" for abi in ABIS)):
             copy(args.legacy / "lwjgl2" / name, stage, f"lwjgl2/{name}")
-        required = ("libgl4es_114.so", "libltw.so", "libopenal.so", "libfreetype.so")
+        required = ("libltw.so", "libopenal.so", "libfreetype.so")
+        if not args.gl4es:
+            required += ("libgl4es_114.so",)
         for abi in ABIS:
             base = f"apk/lib/{abi}"
             for name in ("libglfw.so", "libmojoexec.so"):
@@ -116,6 +119,15 @@ def main():
             notices = (args.input_runtime or args.apk_libs) / "notices"
             if notices.is_dir():
                 shutil.copytree(notices, stage / "notices")
+        if args.gl4es:
+            for abi in ABIS:
+                source = args.gl4es / abi / "libgl4es_114.so"
+                try:
+                    check_android_lib(source, abi)
+                except (OSError, ValueError) as error:
+                    parser.error(str(error))
+                copy(source, stage, f"apk/lib/{abi}/{source.name}")
+            copy(ROOT / "modules/gl4es/LICENSE", stage, "notices/LICENSE-gl4es")
         if args.angle_apk:
             with zipfile.ZipFile(args.angle_apk) as apk:
                 for abi in ABIS:
@@ -131,7 +143,7 @@ def main():
                 for name in ANGLE_LIBS:
                     source = args.angle / abi / name
                     try:
-                        check_angle_lib(source, abi)
+                        check_android_lib(source, abi)
                     except (OSError, ValueError) as error:
                         parser.error(str(error))
                     copy(source, stage, f"apk/lib/{abi}/{name}")

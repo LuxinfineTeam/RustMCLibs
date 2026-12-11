@@ -49,6 +49,8 @@ RUSTMC_BUILD_JOBS=2
 [ANGLE синхронизируется один раз](modules/angle/README.md).
 В `RUSTMCLIBS_INPUTS` ожидаются готовые `apk/lib/<ABI>/`, `java/`, `lwjgl3/`,
 `shader-tools/<ABI>/` и, при наличии, `notices/`.
+GL4ES релизный скрипт собирает из `modules/gl4es/` для обеих Android ABI,
+поэтому готовая `libgl4es_114.so` во входном наборе не нужна.
 
 ## Локальная сборка
 
