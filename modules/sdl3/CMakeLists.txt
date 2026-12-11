@@ -4250,7 +4250,6 @@ endif()
 set_source_files_properties(src/dynapi/SDL_dynapi.c PROPERTIES SKIP_PRECOMPILE_HEADERS 1)
 
 set(SDL_FRAMEWORK_RESOURCES
-  LICENSE.txt
   README.md
 )
 if(SDL_FRAMEWORK)
@@ -4628,7 +4627,6 @@ if(SDL_INSTALL)
       )
     endif()
 
-    install(FILES "LICENSE.txt" DESTINATION "${SDL_INSTALL_LICENSEDIR}")
   endif()
 
   if(SDL_INSTALL_CPACK)

@@ -45,5 +45,4 @@ if(RUSTMC_BUILD_SDL3)
     install(TARGETS SDL3-shared LIBRARY DESTINATION "apk/lib/${ANDROID_ABI}")
     install(DIRECTORY modules/sdl3/jni_bindings/src/main/java/ DESTINATION apk/java
             FILES_MATCHING PATTERN "*.java")
-    install(FILES modules/sdl3/LICENSE.txt DESTINATION notices RENAME LICENSE-sdl3)
 endif()
