@@ -1,0 +1,88 @@
+--- a/egl.c
++++ b/egl.c
+@@ -56,10 +56,22 @@
+     return false;
+ }
+ 
++static void free_owned_map(unordered_map* map, void (*destroy_value)(void*)) {
++    unordered_map_iterator iterator;
++    void *key, *value;
++    if (unordered_map_iterator_alloc_local(map, &iterator)) {
++        while (unordered_map_iterator_next(&iterator, &key, &value))
++            destroy_value(value);
++    }
++    unordered_map_free(map);
++}
++
+ static void free_context(context_t* tw_context) {
+-    unordered_map_free(tw_context->shader_map);
+-    unordered_map_free(tw_context->program_map);
+-    unordered_map_free(tw_context->framebuffer_map);
++    free_owned_map(tw_context->shader_map, ltw_free_shader_info);
++    free_owned_map(tw_context->program_map, ltw_free_program_info);
++    free_owned_map(tw_context->framebuffer_map, free);
++    for (int i = 0; i < MAX_BOUND_BASEBUFFERS; ++i)
++        free_owned_map(tw_context->bound_basebuffers[i], free);
+     if(tw_context->extensions_string != NULL) free(tw_context->extensions_string);
+     if(tw_context->nextras != 0 && tw_context->extra_extensions_array != NULL) {
+         for(int i = 0; i < tw_context->nextras; i++) {
+--- a/egl.h
++++ b/egl.h
+@@ -102,6 +102,8 @@
+ 
+ extern thread_local context_t *current_context;
+ extern void init_egl();
++void ltw_free_shader_info(void* value);
++void ltw_free_program_info(void* value);
+ extern GLenum get_textarget_query_param(GLenum target);
+ 
+ #endif //POJAVLAUNCHER_EGL_H
+--- a/shader_wrapper.c
++++ b/shader_wrapper.c
+@@ -37,16 +37,20 @@
+     return phys_program;
+ }
+ 
+-void glDeleteProgram(GLuint program) {
+-    if(!current_context) return;
+-    es3_functions.glDeleteProgram(program);
+-    program_info_t *old_programinfo = unordered_map_remove(current_context->program_map, (void*)program);
++void ltw_free_program_info(void* value) {
++    program_info_t *old_programinfo = value;
+     if(old_programinfo == NULL) return;
+     for(GLuint i = 0; i < MAX_DRAWBUFFERS; i++) {
+         const GLchar* binding = old_programinfo->colorbindings[i];
+         if(binding != NULL) free((void*)binding);
+     }
+     free(old_programinfo);
++}
++
++void glDeleteProgram(GLuint program) {
++    if(!current_context) return;
++    es3_functions.glDeleteProgram(program);
++    ltw_free_program_info(unordered_map_remove(current_context->program_map, (void*)program));
+ }
+ 
+ void glAttachShader( 	GLuint program,
+@@ -163,13 +167,17 @@
+     return phys_shader;
+ }
+ 
+-void glDeleteShader(GLuint shader) {
+-    if(!current_context) return;
+-    es3_functions.glDeleteShader(shader);
+-    shader_info_t * old_shaderinfo = unordered_map_remove(current_context->shader_map, (void*)shader);
++void ltw_free_shader_info(void* value) {
++    shader_info_t *old_shaderinfo = value;
+     if(old_shaderinfo == NULL) return;
+     if(old_shaderinfo->source != NULL) free((void*)old_shaderinfo->source);
+     free(old_shaderinfo);
++}
++
++void glDeleteShader(GLuint shader) {
++    if(!current_context) return;
++    es3_functions.glDeleteShader(shader);
++    ltw_free_shader_info(unordered_map_remove(current_context->shader_map, (void*)shader));
+ }
+ 
+ void glShaderSource(GLuint shader, GLsizei count, const GLchar *const*string, const GLint *length) {

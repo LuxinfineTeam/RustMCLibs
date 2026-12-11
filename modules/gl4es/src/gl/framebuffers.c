@@ -1026,28 +1026,25 @@ void gl4es_glDeleteRenderbuffers(GLsizei n, GLuint *renderbuffers) {
     DBG(printf("glDeleteRenderbuffer(%d, %p)\n", n, renderbuffers);)
     LOAD_GLES2_OR_OES(glDeleteRenderbuffers);
     
-    // check if we delete a depthstencil
-    khint_t k;
-    if (glstate->fbo.renderbufferlist)
-        for (int i=0; i<n; i++) {
-            khint_t k;
-            glrenderbuffer_t *rend;
-            for (int i = 0; i < n; i++) {
-                GLuint t = renderbuffers[i];
-                if(t) {
-                    k = kh_get(renderbufferlist_t, glstate->fbo.renderbufferlist, t);
-                    if (k != kh_end(glstate->fbo.renderbufferlist)) {
-                        rend = kh_value(glstate->fbo.renderbufferlist, k);
-                        if(rend->secondarybuffer)
-                            gles_glDeleteRenderbuffers(1, &rend->secondarybuffer);
-                        if(rend->secondarytexture)
-                            gl4es_glDeleteTextures(1, &rend->secondarytexture);
-                        free(rend);
-                        kh_del(renderbufferlist_t, glstate->fbo.renderbufferlist, k);
-                    }
-                }
-            }
+    khash_t(renderbufferlist_t) *list = glstate->fbo.renderbufferlist;
+    if (list) {
+        for (GLsizei i = 0; i < n; ++i) {
+            GLuint name = renderbuffers[i];
+            if (!name) continue;
+            khint_t k = kh_get(renderbufferlist_t, list, name);
+            if (k == kh_end(list)) continue;
+            glrenderbuffer_t *rend = kh_value(list, k);
+            // Deleting the bound renderbuffer also clears the GLES binding.
+            if (glstate->fbo.current_rb == rend)
+                glstate->fbo.current_rb = glstate->fbo.default_rb;
+            if (rend->secondarybuffer)
+                gles_glDeleteRenderbuffers(1, &rend->secondarybuffer);
+            if (rend->secondarytexture)
+                gl4es_glDeleteTextures(1, &rend->secondarytexture);
+            kh_del(renderbufferlist_t, list, k);
+            free(rend);
         }
+    }
 
     errorGL();
     gles_glDeleteRenderbuffers(n, renderbuffers);
@@ -1146,18 +1143,21 @@ void gl4es_glBindRenderbuffer(GLenum target, GLuint renderbuffer) {
     DBG(printf("glBindRenderbuffer(%s, %u), binded Fbo=%u\n", PrintEnum(target), renderbuffer, glstate->fbo.current_fb->id);)
     LOAD_GLES2_OR_OES(glBindRenderbuffer);
     
-    GLuint current = glstate->fbo.current_rb->renderbuffer;
-    if(current==renderbuffer) {
+    if (target != GL_RENDERBUFFER) {
+        errorShim(GL_INVALID_ENUM);
+        return;
+    }
+    if (glstate->fbo.current_rb->renderbuffer == renderbuffer) {
         noerrorShim();
         return;
     }
-     glrenderbuffer_t * rend = find_renderbuffer(renderbuffer);
-    if(!rend || !rend->renderbuffer) {
+    glrenderbuffer_t *rend = find_renderbuffer(renderbuffer);
+    if (!rend) {
         errorShim(GL_INVALID_OPERATION);
         return;
     }
     glstate->fbo.current_rb = rend;
-    
+
     errorGL();
     gles_glBindRenderbuffer(target, renderbuffer);
 }
@@ -1165,7 +1165,7 @@ void gl4es_glBindRenderbuffer(GLenum target, GLuint renderbuffer) {
 GLboolean gl4es_glIsRenderbuffer(GLuint renderbuffer) {
     DBG(printf("glIsRenderbuffer(%u)\n", renderbuffer);)
     noerrorShim();
-    return((find_renderbuffer(renderbuffer)!=NULL)?GL_TRUE:GL_FALSE);
+    return (renderbuffer && find_renderbuffer(renderbuffer)) ? GL_TRUE : GL_FALSE;
 }
 
 void gl4es_glGenerateMipmap(GLenum target) {
