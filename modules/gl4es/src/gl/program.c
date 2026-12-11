@@ -304,33 +304,13 @@ void gl4es_glGetActiveUniform(GLuint program, GLuint index, GLsizei bufSize, GLs
         DBG(printf(" not linked\n");)
         return;
     }
-    noerrorShim();
-    if(strncmp(name, "gl_", 3)==0) {
-        DBG(printf(" internal uniform\n");)
+    LOAD_GLES2(glGetActiveUniform);
+    if (!gles_glGetActiveUniform) {
+        errorShim(GL_INVALID_OPERATION);
         return;
     }
-
-    // look in uniform cache, that is filled when program is linked
-    if(glprogram->uniform) {
-        uniform_t *m;
-        khint_t k;
-        kh_foreach_value(glprogram->uniform, m,
-            if(m->internal_id == index) {
-                if(type) *type = m->type;
-                if(size) *size = m->size;
-                if(length) *length = strlen(m->name);
-                if(bufSize && name) {
-                    strncpy(name, m->name, bufSize-1);
-                    name[bufSize-1] = '\0';
-                }
-                DBG(printf(" found %s (%d), type=%s, size=%d\n", m->name, strlen(m->name), PrintEnum(m->type), m->size);)
-                return;
-            }
-        );
-    }
-    // end
-    DBG(printf(" not found\n");)
-    errorShim(GL_INVALID_VALUE);
+    gles_glGetActiveUniform(glprogram->id, index, bufSize, length, size, type, name);
+    errorGL();
 }
 
 static const char* notlinked = "Program not linked";
@@ -408,18 +388,12 @@ void gl4es_glGetProgramiv(GLuint program, GLenum pname, GLint *params) {
                 *params = 0;
             break;
         case GL_ACTIVE_UNIFORMS:
-            *params = (glprogram->uniform)?glprogram->num_uniform:0;
-            break;
         case GL_ACTIVE_UNIFORM_MAX_LENGTH:
-            {
-                int l = 0;
-                uniform_t *m;
-                kh_foreach_value(glprogram->uniform, m,
-                    if(l<strlen(m->name)+1)
-                        l = strlen(m->name)+1;
-                )
-                *params = l;
-            }
+            if (gles_glGetProgramiv) {
+                gles_glGetProgramiv(glprogram->id, pname, params);
+                errorGL();
+            } else
+                *params = 0;
             break;
         case GL_PROGRAM_BINARY_LENGTH:
             // TODO: check if extension is present
@@ -452,33 +426,8 @@ GLint gl4es_glGetUniformLocation(GLuint program, const GLchar *name) {
         return res;
     }
 
-    int index = 0;
-    int l = strlen(name);
-    // get array (only if end with ])
-    if(name[l-1]==']') {
-        char * p = strrchr(name, '[');
-        l = p-name;
-        p++;
-        while(p && *p>='0' && *p<='9') {
-            index = index*10 + *(p++)-'0';
-        }
-    }
-    if(glprogram->uniform) {
-        uniform_t *m;
-        khint_t k;
-        kh_foreach_value(glprogram->uniform, m,
-            if(strlen(m->name)==l && strncmp(m->name, name, l)==0) {
-                res = m->id;
-                if(index>m->size) {
-                    res = -1;   // too big !
-                } else
-                    res += index;
-                break;
-            }
-        )
-    }
-    DBG(printf(" location: %d\n", res);)
-    return res;
+    LOAD_GLES2(glGetUniformLocation);
+    return gles_glGetUniformLocation ? gles_glGetUniformLocation(glprogram->id, name) : -1;
 }
 
 GLboolean gl4es_glIsProgram(GLuint program) {
@@ -559,19 +508,40 @@ static void fill_program(program_t *glprogram)
         DBG(e2=gles_glGetError();)
         DBG(if(e2==GL_NO_ERROR))
         {
-            // remove any ending "[]" that could be present
-            if(name[strlen(name)-1]==']' && strrchr(name, '[')) (*strrchr(name, '['))='\0';
-            GLint id = gles_glGetUniformLocation(glprogram->id, name);
-            if(id!=-1) {
-                for (int j = 0; j<size; j++) {
+            // Resolve array locations through GLES, not by adding an index to the base.
+            // Some GLES translators only register a location for writes after it is queried.
+            size_t name_len = strlen(name);
+            if (!name_len || size <= 0)
+                continue;
+            char *array_suffix = name[name_len-1] == ']' ? strrchr(name, '[') : NULL;
+            const bool plain_array = array_suffix && strcmp(array_suffix, "[0]") == 0;
+            GLint location = gles_glGetUniformLocation(glprogram->id, name);
+            if (plain_array)
+                *array_suffix = '\0';
+            if(location!=-1) {
+                for (int j = 0; j < size; j++) {
+                    GLint id = location;
+                    char *indexed_name = NULL;
+                    if (j) {
+                        size_t cap = strlen(name) + 14;
+                        indexed_name = malloc(cap);
+                        if (!indexed_name)
+                            continue;
+                        snprintf(indexed_name, cap, "%s[%d]", name, j);
+                        id = gles_glGetUniformLocation(glprogram->id, indexed_name);
+                        if (id < 0) {
+                            free(indexed_name);
+                            continue;
+                        }
+                    }
                     k = kh_put(uniformlist, uniforms, id, &ret);
+                    if (ret <= 0) {
+                        free(indexed_name);
+                        continue;
+                    }
                     gluniform = kh_value(uniforms, k) = malloc(sizeof(uniform_t));
                     memset(gluniform, 0, sizeof(uniform_t));
-                    if(j) {
-                        gluniform->name = malloc(strlen(name)+1+5);
-                        sprintf(gluniform->name, "%s[%d]", name, j);
-                    } else
-                        gluniform->name = strdup(name);
+                    gluniform->name = indexed_name ? indexed_name : strdup(name);
                     gluniform->id = id;
                     gluniform->internal_id = i;
                     gluniform->size = size-j;
@@ -593,7 +563,6 @@ static void fill_program(program_t *glprogram)
                     }
                     DBG(printf(" uniform #%d : \"%s\"%s type=%s size=%d\n", id, gluniform->name, gluniform->builtin?" (builtin) ":"", PrintEnum(gluniform->type), gluniform->size);)
                     if(gluniform->size==1) ++glprogram->num_uniform;
-                    id++;
                 }
                 uniform_cache += uniformsize(type)*size;
             }
