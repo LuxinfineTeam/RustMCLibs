@@ -111,3 +111,17 @@ JNI-классы из того же снимка. Сборка APK и подго
 Для 26.3 укажи `--shader-tools` с `libshaderc.so` и
 `libspirv-cross-c-shared.so` в папках `x86_64/` и `arm64-v8a/`. Это
 нативы игрового профиля, а не содержимое APK.
+
+### JNI LWJGL для кастомных профилей на GLFW/OpenGL
+
+Если в исходном теге LWJGL уже есть сгенерированный C, можно собрать
+`liblwjgl.so`, OpenGL, STB и TinyFD без GCC-тулчейна:
+
+```bash
+tools/build-lwjgl3-ndk.sh /path/to/lwjgl3-3.4.0 /path/to/libffi-3.5.2 build/lwjgl-3.4.0-android
+```
+
+Нужны `ANDROID_NDK_HOME`, `JAVA_HOME` и хостовый `make`. Рецепт не скачивает
+исходники и готовые нативы. Используйте JAR от того же тега; io_uring в этой
+Android-сборке не включён. GLFW/MojoExec собираются корневым CMake, а
+GL4ES/OpenAL/FreeType — через [отдельный рецепт](modules/compat/README.md).
