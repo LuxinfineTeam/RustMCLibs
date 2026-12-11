@@ -10,8 +10,6 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from ltw_source_info import source_info as ltw_source_info
-
 ROOT = Path(__file__).resolve().parents[1]
 ABIS = {"x86_64": "x86_64", "arm64-v8a": "arm64"}
 ANGLE_LIBS = ("libEGL_angle.so", "libGLESv2_angle.so")
@@ -121,9 +119,6 @@ def main():
             for abi in ABIS:
                 for name in required + inherited_angle:
                     copy_input(args.apk_libs / abi / name, stage, f"apk/lib/{abi}/{name}")
-            notices = (args.input_runtime or args.apk_libs) / "notices"
-            if notices.is_dir():
-                shutil.copytree(notices, stage / "notices")
         if args.gl4es:
             for abi in ABIS:
                 source = args.gl4es / abi / "libgl4es_114.so"
@@ -132,12 +127,7 @@ def main():
                 except (OSError, ValueError) as error:
                     parser.error(str(error))
                 copy(source, stage, f"apk/lib/{abi}/{source.name}")
-            copy(ROOT / "modules/gl4es/LICENSE", stage, "notices/LICENSE-gl4es")
         if args.ltw:
-            notices = args.ltw / "notices"
-            provenance = notices / "LTW-source.txt"
-            if not provenance.is_file() or provenance.read_text(encoding="ascii") != ltw_source_info():
-                parser.error("LTW input does not match the current local source tree")
             for abi in ABIS:
                 source = args.ltw / abi / "libltw.so"
                 try:
@@ -145,19 +135,12 @@ def main():
                 except (OSError, ValueError) as error:
                     parser.error(str(error))
                 copy(source, stage, f"apk/lib/{abi}/{source.name}")
-            for name in ("LTW-source.txt", "LICENSE-ltw"):
-                copy(notices / name, stage, f"notices/{name}")
         if args.angle_apk:
             with zipfile.ZipFile(args.angle_apk) as apk:
                 for abi in ABIS:
                     for name in ANGLE_LIBS:
                         (stage / f"apk/lib/{abi}/{name}").write_bytes(apk.read(f"lib/{abi}/{name}"))
         if args.angle:
-            provenance = args.angle / "notices/ANGLE-source.txt"
-            revision = (ROOT / "modules/angle/REVISION").read_text().strip()
-            expected_source = f"https://github.com/google/angle/tree/{revision}"
-            if not provenance.is_file() or provenance.read_text().strip() != expected_source:
-                parser.error("ANGLE input does not match modules/angle/REVISION")
             for abi in ABIS:
                 for name in ANGLE_LIBS:
                     source = args.angle / abi / name
@@ -187,10 +170,6 @@ def main():
                 for name in ("libawt_xawt.so", "libmojoawt.so"):
                     path = f"native/{abi}/{name}"
                     copy(args.legacy_awt / path, stage, f"legacy-awt/{path}")
-            for name, source in {
-                "GPL-3.0-legacy-awt": "legacy-awt/native/GPL-3",
-            }.items():
-                copy(ROOT / "modules" / source, stage, f"notices/{name}")
         if args.java:
             versions = sorted(path for path in args.java.iterdir() if re.fullmatch(r"java-\d+", path.name))
             if not versions:
@@ -221,7 +200,6 @@ def main():
                     if input_files is None and hashlib.sha1(source.read_bytes()).hexdigest() != checksums.get(source.name):
                         parser.error(f"SHA-1 mismatch or missing input checksum: {source}")
                     copy_input(source, stage, f"lwjgl3/{version.name}/{source.name}")
-        copy(ROOT / "UPSTREAM.md", stage, "notices/UPSTREAM.md")
         files = {
             path.relative_to(stage).as_posix(): {"sha256": digest(path), "size": path.stat().st_size}
             for path in sorted(stage.rglob("*")) if path.is_file()

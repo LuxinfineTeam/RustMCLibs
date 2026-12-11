@@ -32,8 +32,6 @@ for abi in x86_64 arm64-v8a; do
     install -D -m 644 "$build/libltw.so" "$stage/$abi/libltw.so"
     "$llvm/llvm-strip" --strip-unneeded "$stage/$abi/libltw.so"
 done
-install -D -m 644 "$source_dir/LICENSE" "$stage/notices/LICENSE-ltw"
-python3 "$root/tools/ltw_source_info.py" > "$stage/notices/LTW-source.txt"
 mv -T -- "$stage" "$out"
 stage=''
 printf '%s\n' "$out"

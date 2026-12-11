@@ -44,9 +44,6 @@ GN
         install -m 644 "$build/$lib" "$stage/$abi/$lib"
     done
 done
-mkdir "$stage/notices"
-install -m 644 LICENSE "$stage/notices/LICENSE-angle"
-printf 'https://github.com/google/angle/tree/%s\n' "$revision" > "$stage/notices/ANGLE-source.txt"
 mv -T -- "$stage" "$out"
 stage=''
 printf '%s\n' "$out"
