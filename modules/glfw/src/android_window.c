@@ -29,6 +29,7 @@
 #include "android_egl_context_hook.h"
 #include "android_input_queue.h"
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 
@@ -70,8 +71,7 @@ static _Atomic uint32_t update_flags = 0;
 static _Atomic int pendingHovered;
 static _Atomic int pendingVisible;
 
-const char* clipboard_string = NULL;
-jobject clipboard_string_ref = NULL;
+static char* clipboardString;
 
 static bool native_deadline(struct timespec* deadline)
 {
@@ -455,6 +455,8 @@ GLFWbool android_init_window(void)
 
 void android_destroy_window(void)
 {
+    _glfw_free(clipboardString);
+    clipboardString = NULL;
     release_egl_native_window();
     pthread_mutex_lock(&inputLifetimeMutex);
     if (inputReady)
@@ -1085,49 +1087,106 @@ void _glfwSetCursorAndroid(_GLFWwindow* window, _GLFWcursor* cursor)
     (*jni_tl.env)->CallStaticVoidMethod(jni_tl.env, jni.glfw_class, jni.method_useCursor, cursorRef);
 }
 
-static void free_old_clip() {
-    if(clipboard_string != NULL && clipboard_string_ref != NULL) {
-        (*jni_tl.env)->ReleaseStringUTFChars(jni_tl.env, clipboard_string_ref, clipboard_string);
-        (*jni_tl.env)->DeleteGlobalRef(jni_tl.env, clipboard_string_ref);
-        clipboard_string_ref = NULL;
-        clipboard_string = NULL;
-    }
-
-    if(clipboard_string_ref != NULL) {
-        (*jni_tl.env)->DeleteGlobalRef(jni_tl.env, clipboard_string_ref);
-        clipboard_string_ref = NULL;
-    }
+// GLFW takes standard UTF-8, not the modified UTF-8 used by JNI's *StringUTF*.
+static bool finish_clipboard_call(JNIEnv* env)
+{
+    const bool success = !(*env)->ExceptionCheck(env);
+    if (!success)
+        (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+    if (!success)
+        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: Clipboard service call failed");
+    return success;
 }
 
-static void set_new_clip(jstring clip_string) {
-    clipboard_string_ref = (*jni_tl.env)->NewGlobalRef(jni_tl.env, clip_string);
-    clipboard_string = (*jni_tl.env)->GetStringUTFChars(jni_tl.env, clipboard_string_ref, NULL);
+static JNIEnv* begin_clipboard_call(void)
+{
+    if (!jni.vm)
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: Clipboard bridge is not initialized");
+        return NULL;
+    }
+
+    ensure_comm_connected();
+    JNIEnv* env = jni_tl.env;
+    if ((*env)->PushLocalFrame(env, 8) < 0)
+    {
+        (*env)->ExceptionClear(env);
+        _glfwInputError(GLFW_OUT_OF_MEMORY, "Android: Failed to allocate clipboard JNI frame");
+        return NULL;
+    }
+    return env;
 }
 
 void _glfwSetClipboardStringAndroid(const char* string)
 {
-    ensure_comm_connected();
+    const size_t size = strlen(string);
+    if (size > INT_MAX)
+    {
+        _glfwInputError(GLFW_INVALID_VALUE, "Android: Clipboard text is too large");
+        return;
+    }
 
-    free_old_clip();
+    JNIEnv* env = begin_clipboard_call();
+    if (!env)
+        return;
 
-    jstring clip_string = (*jni_tl.env)->NewStringUTF(jni_tl.env, string);
+    jclass stringClass = (*env)->FindClass(env, "java/lang/String");
+    jmethodID ctor = stringClass ?
+        (*env)->GetMethodID(env, stringClass, "<init>", "([BLjava/lang/String;)V") : NULL;
+    jstring utf8 = ctor ? (*env)->NewStringUTF(env, "UTF-8") : NULL;
+    jbyteArray bytes = utf8 ? (*env)->NewByteArray(env, (jsize) size) : NULL;
+    if (bytes)
+    {
+        (*env)->SetByteArrayRegion(env, bytes, 0, (jsize) size, (const jbyte*) string);
+        if (!(*env)->ExceptionCheck(env))
+        {
+            jstring text = (*env)->NewObject(env, stringClass, ctor, bytes, utf8);
+            if (text)
+                (*env)->CallStaticVoidMethod(env, jni.glfw_class, jni.method_setClipboardString, text);
+        }
+    }
 
-    (*jni_tl.env)->CallStaticVoidMethod(jni_tl.env, jni.glfw_class, jni.method_setClipboardString, clip_string);
+    _glfw_free(clipboardString);
+    clipboardString = NULL;
+    finish_clipboard_call(env);
 }
 
 const char* _glfwGetClipboardStringAndroid(void)
 {
-    ensure_comm_connected();
+    _glfw_free(clipboardString);
+    clipboardString = NULL;
 
-    free_old_clip();
+    JNIEnv* env = begin_clipboard_call();
+    if (!env)
+        return NULL;
 
-    jstring clip_string = (*jni_tl.env)->CallStaticObjectMethod(jni_tl.env, jni.glfw_class, jni.method_getClipboardString);
-    if(clip_string == NULL) {
-        return "";
+    jstring text = (*env)->CallStaticObjectMethod(env, jni.glfw_class, jni.method_getClipboardString);
+    if (text && !(*env)->ExceptionCheck(env))
+    {
+        jclass stringClass = (*env)->GetObjectClass(env, text);
+        jmethodID getBytes = stringClass ?
+            (*env)->GetMethodID(env, stringClass, "getBytes", "(Ljava/lang/String;)[B") : NULL;
+        jstring utf8 = getBytes ? (*env)->NewStringUTF(env, "UTF-8") : NULL;
+        jbyteArray bytes = utf8 ? (*env)->CallObjectMethod(env, text, getBytes, utf8) : NULL;
+        if (bytes && !(*env)->ExceptionCheck(env))
+        {
+            const jsize size = (*env)->GetArrayLength(env, bytes);
+            clipboardString = _glfw_calloc((size_t) size + 1, 1);
+            if (clipboardString)
+                (*env)->GetByteArrayRegion(env, bytes, 0, size, (jbyte*) clipboardString);
+        }
     }
 
-    set_new_clip(clip_string);
-    return clipboard_string;
+    if (!finish_clipboard_call(env))
+    {
+        _glfw_free(clipboardString);
+        clipboardString = NULL;
+    }
+    else if (!text)
+        _glfwInputError(GLFW_FORMAT_UNAVAILABLE, "Android: No clipboard text available");
+
+    return clipboardString;
 }
 
 void _glfwEnableGamepadAndroid(unsigned char* buttons, int buttonCount, float* axes, int axisCount) {

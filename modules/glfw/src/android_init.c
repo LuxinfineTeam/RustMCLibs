@@ -146,7 +146,6 @@ int _glfwInitAndroid(void)
 void _glfwTerminateAndroid(void)
 {
     android_destroy_window();
-    free(_glfw.null.clipboardString);
     _glfwTerminateOSMesa();
     _glfwTerminateEGL();
 }
