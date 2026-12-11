@@ -2,14 +2,14 @@
 // Created by whbex on 20.08.2026.
 //
 
-#include <assert.h>
+#include <inttypes.h>
+#include <stdlib.h>
 #include <string.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/window.h>
 #include <android/log.h>
-#include <sys/time.h>
-#include <stdio.h>
+#include <time.h>
 #include <pthread.h>
 #include "awt.h"
 #include "../anw.h"
@@ -21,46 +21,98 @@ static jmethodID method_GetFrames;
 static jmethodID method_GetBounds;
 static jmethodID method_SetBounds;
 
-static jclass class_CTCScreen = NULL;
-static jmethodID method_GetRGB = NULL;
-
 jfieldID field_x;
 jfieldID field_y;
 
 static _Atomic bool is_rendering = false;
-static pthread_t render_thread = 0;
+static pthread_mutex_t render_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t render_thread;
+static bool render_thread_created = false;
 
-void setup_jni(JNIEnv *env) {
-    if(method_GetRGB != NULL) return;
-    class_CTCScreen = (*env)->FindClass(env, "net/java/openjdk/cacio/ctc/CTCScreen");
-    if ((*env)->ExceptionCheck(env) == JNI_TRUE) {
-        (*env)->ExceptionClear(env);
-        class_CTCScreen = (*env)->FindClass(env, "com/github/caciocavallosilano/cacio/ctc/CTCScreen");
-    }
-    assert(class_CTCScreen != NULL);
-    method_GetRGB = (*env)->GetStaticMethodID(env, class_CTCScreen, "getCurrentScreenRGB", "()[I");
-    assert(method_GetRGB != NULL);
+enum { CANVAS_PIXELS = CANVAS_WIDTH * CANVAS_HEIGHT };
+
+static jclass find_screen_class(JNIEnv *env) {
+    jclass screen = (*env)->FindClass(env, "net/java/openjdk/cacio/ctc/CTCScreen");
+    if (screen != NULL) return screen;
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    return (*env)->FindClass(env, "com/github/caciocavallosilano/cacio/ctc/CTCScreen");
 }
 
-static void* acquire_cacio_screenbuffer(JNIEnv *env, jintArray* rgbArray) {
-    *rgbArray = (jintArray) (*env)->CallStaticObjectMethod(
-            env,
-            class_CTCScreen,
-            method_GetRGB
-    );
-    if((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        return NULL;
+static bool read_cacio_size(JNIEnv *env, size_t *width, size_t *height) {
+    // Match FullScreenWindowFactory: JNI does not get dimensions with getCurrentScreenRGB.
+    *width = CANVAS_WIDTH;
+    *height = CANVAS_HEIGHT;
+    jclass system = (*env)->FindClass(env, "java/lang/System");
+    if (system == NULL) return false;
+    jmethodID get_property = (*env)->GetStaticMethodID(env, system, "getProperty", "(Ljava/lang/String;)Ljava/lang/String;");
+    jstring key = get_property != NULL ? (*env)->NewStringUTF(env, "cacio.managed.screensize") : NULL;
+    jstring value = key != NULL ? (jstring) (*env)->CallStaticObjectMethod(env, system, get_property, key) : NULL;
+    bool valid = key != NULL && !(*env)->ExceptionCheck(env);
+    if (valid && value != NULL) {
+        const char *size = (*env)->GetStringUTFChars(env, value, NULL);
+        valid = size != NULL;
+        if (valid) {
+            char *separator;
+            long parsed_width = strtol(size, &separator, 10);
+            char *end;
+            long parsed_height = *separator == 'x' ? strtol(separator + 1, &end, 10) : 0;
+            valid = parsed_width > 0 && parsed_height > 0 && *end == '\0'
+                    && parsed_width <= INT32_MAX / parsed_height;
+            if (valid) {
+                *width = (size_t) parsed_width;
+                *height = (size_t) parsed_height;
+            }
+            (*env)->ReleaseStringUTFChars(env, value, size);
+        }
     }
-    if (*rgbArray == NULL) {
-        return NULL;
-    }
-
-    return (*env)->GetPrimitiveArrayCritical(env, *rgbArray, NULL);
+    if (value != NULL) (*env)->DeleteLocalRef(env, value);
+    if (key != NULL) (*env)->DeleteLocalRef(env, key);
+    (*env)->DeleteLocalRef(env, system);
+    return valid;
 }
 
-static void release_cacio_screenbuffer(JNIEnv *env, jintArray rgbArray, void* src_buf) {
-    (*env)->ReleasePrimitiveArrayCritical(env, rgbArray, src_buf, 0);
+static bool copy_cacio_screen(JNIEnv *env, jclass screen, jmethodID get_rgb,
+                              size_t width, size_t height, jint *pixels) {
+    jintArray array = (jintArray) (*env)->CallStaticObjectMethod(env, screen, get_rgb);
+    bool ready = !(*env)->ExceptionCheck(env) && array != NULL;
+    if (ready) {
+        ready = (size_t) (*env)->GetArrayLength(env, array) >= width * height;
+        jint *rgb = ready ? (*env)->GetPrimitiveArrayCritical(env, array, NULL) : NULL;
+        ready = rgb != NULL;
+        if (ready) {
+            size_t copy_width = width < CANVAS_WIDTH ? width : CANVAS_WIDTH;
+            size_t copy_height = height < CANVAS_HEIGHT ? height : CANVAS_HEIGHT;
+            for (size_t y = 0; y < copy_height; y++) {
+                memcpy(pixels + y * CANVAS_WIDTH, rgb + y * width, copy_width * sizeof(jint));
+            }
+            // No JNI calls or potentially blocking window operations while pinned.
+            (*env)->ReleasePrimitiveArrayCritical(env, array, rgb, JNI_ABORT);
+        }
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (array != NULL) (*env)->DeleteLocalRef(env, array);
+    return ready;
+}
+
+static void copy_to_window(const ANativeWindow_Buffer *buffer, const jint *pixels,
+                           size_t source_width, size_t source_height) {
+    if (buffer->bits == NULL || buffer->width <= 0 || buffer->height <= 0
+            || buffer->stride < buffer->width || buffer->format != AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM) return;
+    size_t stride = (size_t) buffer->stride;
+    size_t width = (size_t) buffer->width;
+    size_t height = (size_t) buffer->height;
+    if (height > SIZE_MAX / sizeof(jint) / stride) return;
+    size_t copy_width = width < source_width ? width : source_width;
+    size_t copy_height = height < source_height ? height : source_height;
+    jint *dst = (jint *) buffer->bits;
+    for (size_t y = 0; y < copy_height; y++) {
+        jint *row = dst + y * stride;
+        memcpy(row, pixels + y * CANVAS_WIDTH, copy_width * sizeof(jint));
+        if (width > copy_width) memset(row + copy_width, 0, (width - copy_width) * sizeof(jint));
+    }
+    for (size_t y = copy_height; y < height; y++) {
+        memset(dst + y * stride, 0, width * sizeof(jint));
+    }
 }
 
 static inline void add_nsec(long nsec, struct timespec *spec) {
@@ -72,88 +124,123 @@ static inline void add_nsec(long nsec, struct timespec *spec) {
 }
 
 static void* render_loop_thread(void* param) {
-    ANativeWindow *window = (ANativeWindow*) param;
-    JNIEnv *env;
+    ANativeWindow *window = param;
+    JNIEnv *env = NULL;
 
-    is_rendering = true;
+    pthread_mutex_lock(&vm_wait_mutex);
+    while (!isVmConnected && is_rendering) {
+        // JNI_OnLoad publishes readiness without taking vm_wait_mutex, so its
+        // signal can be missed between the check and wait. Recheck periodically.
+        struct timespec deadline;
+        if (clock_gettime(CLOCK_REALTIME, &deadline) != 0) break;
+        add_nsec(50000000, &deadline);
+        pthread_cond_timedwait(&vm_wait_cond, &vm_wait_mutex, &deadline);
+    }
+    pthread_mutex_unlock(&vm_wait_mutex);
+    if (!is_rendering || !isVmConnected) goto exit;
 
-    if (!isVmConnected) {
-        pthread_mutex_lock(&vm_wait_mutex);
-        pthread_cond_wait(&vm_wait_cond, &vm_wait_mutex);
-        pthread_mutex_unlock(&vm_wait_mutex);
-        // If the VM was not connected but thread shutdown is wanted, then do not proceed,
-        // just release and exit.
-        if(!is_rendering) goto exit;
+    JavaVM *vm = runtimeVM;
+    if (vm == NULL || (*vm)->AttachCurrentThreadAsDaemon(vm, &env, NULL) != JNI_OK) {
+        __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Failed to attach to AWT JVM");
+        goto exit;
     }
 
-    (*runtimeVM)->AttachCurrentThreadAsDaemon(runtimeVM, &env, NULL);
-
-    setup_jni(env);
-
-    jintArray array;
-    ANativeWindow_Buffer buffer;
-    struct timespec frame_now;
-
-    while(is_rendering) {
-        clock_gettime(CLOCK_MONOTONIC, &frame_now);
-        add_nsec(4000000, &frame_now);
-        void* buf = acquire_cacio_screenbuffer(env, &array);
-        if(!buf) continue;
-
-        int32_t res;
-        if((res = ANativeWindow_lock(window, &buffer, NULL))) {
-            __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Failed to lock buffer: %"PRIi32, res);
-            goto end;
-        }
-
-        jint *dst = (jint*)buffer.bits;
-        jint *src = (jint*)buf;
-
-        for(int y = 0; y < buffer.height; y++) {
-            memcpy(&dst[y * buffer.stride], &src[y * buffer.width], buffer.width * sizeof(jint));
-        }
-
-        ANativeWindow_unlockAndPost(window);
-        end:
-        release_cacio_screenbuffer(env, array, src);
-        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &frame_now, NULL);
+    jclass screen = find_screen_class(env);
+    jmethodID get_rgb = screen != NULL
+            ? (*env)->GetStaticMethodID(env, screen, "getCurrentScreenRGB", "()[I")
+            : NULL;
+    size_t source_width, source_height;
+    if (get_rgb == NULL || (*env)->ExceptionCheck(env) || !read_cacio_size(env, &source_width, &source_height)) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Missing or invalid Cacio screen buffer configuration");
+        goto detach;
     }
 
-    (*runtimeVM)->DetachCurrentThread(runtimeVM);
-    native_window_api_disconnect(window, NATIVE_WINDOW_API_CPU);
+    jint *pixels = malloc(CANVAS_PIXELS * sizeof(*pixels));
+    if (pixels == NULL) {
+        __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Failed to allocate AWT screen buffer");
+        goto detach;
+    }
+
+    size_t copy_width = source_width < CANVAS_WIDTH ? source_width : CANVAS_WIDTH;
+    size_t copy_height = source_height < CANVAS_HEIGHT ? source_height : CANVAS_HEIGHT;
+    bool lock_failed = false;
+    bool connected = false;
+    while (is_rendering) {
+        struct timespec frame_next;
+        if (clock_gettime(CLOCK_MONOTONIC, &frame_next) != 0) break;
+        add_nsec(4000000, &frame_next);
+        if (copy_cacio_screen(env, screen, get_rgb, source_width, source_height, pixels) && is_rendering) {
+            ANativeWindow_Buffer buffer;
+            int32_t res = ANativeWindow_lock(window, &buffer, NULL);
+            if (res == 0) {
+                connected = true;
+                lock_failed = false;
+                copy_to_window(&buffer, pixels, copy_width, copy_height);
+                ANativeWindow_unlockAndPost(window);
+            } else if (!lock_failed) {
+                lock_failed = true;
+                __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Failed to lock buffer: %"PRIi32, res);
+            }
+        }
+        // Also pace missing frame and failed lock retries.
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &frame_next, NULL);
+    }
+
+    free(pixels);
+    if (connected) native_window_api_disconnect(window, NATIVE_WINDOW_API_CPU);
+    detach:
+    if (screen != NULL) (*env)->DeleteLocalRef(env, screen);
+    (*vm)->DetachCurrentThread(vm);
     exit:
     ANativeWindow_release(window);
-
     return NULL;
 }
 
+// Called with render_mutex held.
 static void render_loop_shutdown() {
-    is_rendering = false;
+    if (!render_thread_created) return;
     pthread_mutex_lock(&vm_wait_mutex);
+    is_rendering = false;
     pthread_cond_broadcast(&vm_wait_cond);
     pthread_mutex_unlock(&vm_wait_mutex);
     pthread_join(render_thread, NULL);
-    render_thread = 0;
+    render_thread_created = false;
 }
 
 static void update_dims(jint width, jint height) {
+    if (width <= 0 || height <= 0) return;
     inputXRatio = CANVAS_WIDTH / (float)width;
     inputYRatio = CANVAS_HEIGHT / (float)height;
 }
 
 JNIEXPORT void JNICALL
-Java_git_artdeell_mojo_awt_AWTBridge_nativeBeginRendering(JNIEnv *env,
-                                                                               jclass clazz,
-                                                                               jobject surface,
-                                                                               jint bridge_width,
-                                                                               jint bridge_height) {
+Java_git_artdeell_mojo_awt_AWTBridge_nativeBeginRendering(JNIEnv *env, jclass clazz, jobject surface,
+                                                        jint bridge_width, jint bridge_height) {
+    if (surface == NULL) return;
     ANativeWindow *window = ANativeWindow_fromSurface(env, surface);
-    ANativeWindow_setBuffersGeometry(window, CANVAS_WIDTH, CANVAS_HEIGHT, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM);
-    if(render_thread) {
-        render_loop_shutdown();
+    if (window == NULL) return;
+
+    pthread_mutex_lock(&render_mutex);
+    render_loop_shutdown();
+    int32_t res = ANativeWindow_setBuffersGeometry(window, CANVAS_WIDTH, CANVAS_HEIGHT,
+                                                 AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM);
+    if (res != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Failed to set buffer geometry: %"PRIi32, res);
+        ANativeWindow_release(window);
+    } else {
+        update_dims(bridge_width, bridge_height);
+        is_rendering = true;
+        int thread_error = pthread_create(&render_thread, NULL, render_loop_thread, window);
+        if (thread_error == 0) {
+            render_thread_created = true;
+        } else {
+            is_rendering = false;
+            __android_log_print(ANDROID_LOG_ERROR, "AWTRender", "Failed to create render thread: %d", thread_error);
+            ANativeWindow_release(window);
+        }
     }
-    update_dims(bridge_width, bridge_height);
-    pthread_create(&render_thread, NULL, render_loop_thread, window);
+    pthread_mutex_unlock(&render_mutex);
 }
 
 JNIEXPORT void JNICALL
@@ -192,9 +279,10 @@ Java_git_artdeell_mojo_awt_AWTBridge_nativeMoveWindow(JNIEnv *env,
 }
 
 JNIEXPORT void JNICALL
-Java_git_artdeell_mojo_awt_AWTBridge_nativeEndRendering(JNIEnv *env,
-                                                                             jclass clazz) {
+Java_git_artdeell_mojo_awt_AWTBridge_nativeEndRendering(JNIEnv *env, jclass clazz) {
+    pthread_mutex_lock(&render_mutex);
     render_loop_shutdown();
+    pthread_mutex_unlock(&render_mutex);
 }
 
 JNIEXPORT void JNICALL

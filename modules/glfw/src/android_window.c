@@ -53,24 +53,49 @@
 #define GLFW_ANDROID_WINDOW_MODE_SURFACE 2
 
 
-#define FLAG_MOUSE_POS (1 >> 0)
-#define FLAG_APP_FOCUS (1 >> 1)
+#define FLAG_MOUSE_POS (1u << 0)
 
-static _GLFWwindow *surfaceOwner = NULL;
-static _Atomic GLFWbool surfaceDestroyed = true;
+// The GLFW window belongs to the event thread. ART publishes native surfaces
+// under this process-lifetime mutex, including before GLFW initialization.
+static _Atomic(_GLFWwindow*) surfaceOwner = NULL;
 static _Atomic GLFWbool surfaceUpdated = false;
 static _Atomic GLFWbool ownedByVulkan = false;
-static _Atomic GLFWbool surfaceInUse = false;
-static struct ANativeWindow* nativeWindow = NULL;
+static ANativeWindow* nativeWindow = NULL;
+static ANativeWindow* eglNativeWindow = NULL;
+static uint64_t nativeGeneration;
+static uint64_t eglGeneration;
+static pthread_mutex_t nativeMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t nativeChanged = PTHREAD_COND_INITIALIZER;
 static _Atomic uint32_t update_flags = 0;
+static _Atomic int pendingHovered;
+static _Atomic int pendingVisible;
 
 const char* clipboard_string = NULL;
 jobject clipboard_string_ref = NULL;
 
-static pthread_mutex_t nw_egl_mutex;
-static pthread_cond_t nw_egl_cond;
-static pthread_mutex_t nw_vulkan_mutex;
-static pthread_cond_t nw_vulkan_cond;
+static bool native_deadline(struct timespec* deadline)
+{
+    if (clock_gettime(CLOCK_REALTIME, deadline) != 0)
+        return false;
+    deadline->tv_nsec += 500000000L;
+    if (deadline->tv_nsec >= 1000000000L)
+    {
+        deadline->tv_sec++;
+        deadline->tv_nsec -= 1000000000L;
+    }
+    return true;
+}
+
+static void release_egl_native_window(void)
+{
+    pthread_mutex_lock(&nativeMutex);
+    ANativeWindow* old = eglNativeWindow;
+    eglNativeWindow = NULL;
+    pthread_cond_broadcast(&nativeChanged);
+    pthread_mutex_unlock(&nativeMutex);
+    if (old)
+        ANativeWindow_release(old);
+}
 
 static struct {
     JavaVM *vm;
@@ -93,6 +118,17 @@ static _Thread_local struct {
 };
 
 static queue_top_t input_queue;
+static pthread_mutex_t inputLifetimeMutex = PTHREAD_MUTEX_INITIALIZER;
+static bool inputReady;
+static double pendingMouseX, pendingMouseY;
+
+static void wake_android_input(void)
+{
+    pthread_mutex_lock(&inputLifetimeMutex);
+    if (inputReady)
+        _input_queue_wait_unlock(&input_queue);
+    pthread_mutex_unlock(&inputLifetimeMutex);
+}
 
 typedef void (*android_input_poll_callback_t)(void);
 static _Atomic(android_input_poll_callback_t) android_input_poll_callback;
@@ -289,21 +325,42 @@ static void android_dequeue_event(input_event_t* evp) {
 }
 
 static inline bool android_send_event(const input_event_t *ev) {
-    if (_input_queue_push(&input_queue, ev)) return true;
-    _glfwInputError(GLFW_OUT_OF_MEMORY, "Cannot grow Android input queue");
-    return false;
+    pthread_mutex_lock(&inputLifetimeMutex);
+    const bool ready = inputReady;
+    const bool pushed = ready && _input_queue_push(&input_queue, ev);
+    pthread_mutex_unlock(&inputLifetimeMutex);
+    if (ready && !pushed)
+        LOGE("Cannot grow Android input queue");
+    return pushed;
 }
 
-static void push_flag_events() {
-    if((update_flags & FLAG_MOUSE_POS) != 0) {
-        _glfwInputCursorPos(surfaceOwner, _glfw.android.xcursor, _glfw.android.ycursor);
+static void push_flag_events(void)
+{
+    pthread_mutex_lock(&inputLifetimeMutex);
+    const double x = pendingMouseX;
+    const double y = pendingMouseY;
+    const uint32_t flags = atomic_exchange(&update_flags, 0);
+    pthread_mutex_unlock(&inputLifetimeMutex);
+    const int hovered = atomic_exchange(&pendingHovered, 0);
+    const int visible = atomic_exchange(&pendingVisible, 0);
+    if (!surfaceOwner)
+        return;
+
+    if (hovered)
+        surfaceOwner->android.hovered = hovered > 0;
+    if (visible)
+    {
+        if (visible > 0)
+            _glfwShowWindowAndroid(surfaceOwner);
+        else
+            _glfwHideWindowAndroid(surfaceOwner);
     }
-    update_flags = 0;
-}
-
-static inline void process_flag_bits() {
-    if(update_flags == 0) return;
-    push_flag_events();
+    if (surfaceOwner && (flags & FLAG_MOUSE_POS))
+    {
+        _glfw.android.xcursor = x;
+        _glfw.android.ycursor = y;
+        _glfwInputCursorPos(surfaceOwner, x, y);
+    }
 }
 
 static void applySizeLimits(_GLFWwindow* window, int* width, int* height)
@@ -387,32 +444,27 @@ static int createNativeWindow(_GLFWwindow* window,
 }
 
 
-GLFWbool android_init_window(void) {
-    if(pthread_mutex_init(&nw_egl_mutex, NULL) != 0) return GLFW_FALSE;
-    if(pthread_cond_init(&nw_egl_cond, NULL) != 0) goto fail1;
-    if(pthread_mutex_init(&nw_vulkan_mutex, NULL) != 0) goto fail2;
-    if(pthread_cond_init(&nw_vulkan_cond, NULL) != 0) goto fail3;
-    if(!_input_queue_init(&input_queue)) goto fail4;
-    return GLFW_TRUE;
-
-    fail4:
-    pthread_cond_destroy(&nw_vulkan_cond);
-    fail3:
-    pthread_mutex_destroy(&nw_vulkan_mutex);
-    fail2:
-    pthread_cond_destroy(&nw_egl_cond);
-    fail1:
-    pthread_mutex_destroy(&nw_egl_mutex);
-    return GLFW_FALSE;
+GLFWbool android_init_window(void)
+{
+    pthread_mutex_lock(&inputLifetimeMutex);
+    const bool ready = _input_queue_init(&input_queue);
+    inputReady = ready;
+    pthread_mutex_unlock(&inputLifetimeMutex);
+    return ready;
 }
 
-void android_destroy_window(void) {
-    pthread_mutex_destroy(&nw_egl_mutex);
-    pthread_cond_destroy(&nw_egl_cond);
-    pthread_mutex_destroy(&nw_vulkan_mutex);
-    pthread_cond_destroy(&nw_vulkan_cond);
-    _input_queue_destroy(&input_queue);
+void android_destroy_window(void)
+{
+    release_egl_native_window();
+    pthread_mutex_lock(&inputLifetimeMutex);
+    if (inputReady)
+    {
+        inputReady = false;
+        _input_queue_destroy(&input_queue);
+    }
+    pthread_mutex_unlock(&inputLifetimeMutex);
 }
+
 
 static void android_reconfigure_context(const _GLFWctxconfig *ctxconfig, _GLFWctxconfig *target) {
     memcpy(target, ctxconfig, sizeof (_GLFWctxconfig));
@@ -501,8 +553,20 @@ void _glfwDestroyWindowAndroid(_GLFWwindow* window)
     if (_glfw.android.focusedWindow == window)
         _glfw.android.focusedWindow = NULL;
 
+    const bool wasOwner = window == surfaceOwner;
+    if (wasOwner)
+    {
+        surfaceOwner = NULL;
+        ownedByVulkan = false;
+        atomic_store(&pendingHovered, 0);
+        atomic_store(&pendingVisible, 0);
+        atomic_store(&update_flags, 0);
+    }
+
     if (window->context.destroy)
         window->context.destroy(window);
+    if (wasOwner)
+        release_egl_native_window();
 }
 
 void _glfwSetWindowTitleAndroid(_GLFWwindow* window, const char* title)
@@ -818,30 +882,47 @@ GLFWbool _glfwWindowVisibleAndroid(_GLFWwindow* window)
     return window->android.visible;
 }
 
-void updateNativeWindowDimensions(_GLFWwindow* window) {
-    // This is incredibly cringe, but...
-    // When we set W/H in the buffer geometry to 0,0, we reset the ANW to its default dimensions
-    // Therefore, we also don't change its dimensions (which breaks vulkan swapchains)
-    ANativeWindow_setBuffersGeometry(nativeWindow, 0, 0, window->android.visualId);
-    int width = ANativeWindow_getWidth(nativeWindow);
-    int height = ANativeWindow_getHeight(nativeWindow);
-    LOGI("Update window dimensions: %i %i", width, height);
+static void updateNativeWindowDimensions(_GLFWwindow* window, ANativeWindow* native)
+{
+    const int width = ANativeWindow_getWidth(native);
+    const int height = ANativeWindow_getHeight(native);
+    if (width <= 0 || height <= 0)
+        return;
     window->android.width = width;
     window->android.height = height;
-    surfaceUpdated = false;
-
     _glfwInputWindowSize(window, width, height);
     _glfwInputFramebufferSize(window, width, height);
+}
+
+static void dispatch_surface_size(void)
+{
+    _GLFWwindow* window = surfaceOwner;
+    if (!window || (!ownedByVulkan && window->android.mode != GLFW_ANDROID_WINDOW_MODE_SURFACE))
+        return;
+
+    pthread_mutex_lock(&nativeMutex);
+    ANativeWindow* native = NULL;
+    if (atomic_exchange(&surfaceUpdated, false) && nativeWindow &&
+        (ownedByVulkan || nativeGeneration == eglGeneration))
+    {
+        native = nativeWindow;
+        ANativeWindow_acquire(native);
+    }
+    pthread_mutex_unlock(&nativeMutex);
+
+    if (native)
+    {
+        updateNativeWindowDimensions(window, native);
+        ANativeWindow_release(native);
+    }
 }
 
 void _glfwPollEventsAndroid(void)
 {
     poll_android_mod_input();
-    process_flag_bits();
+    push_flag_events();
     _input_queue_dequeue(&input_queue, android_dequeue_event);
-    if(((surfaceOwner && surfaceOwner->android.mode == GLFW_ANDROID_WINDOW_MODE_SURFACE) || ownedByVulkan) && surfaceUpdated) {
-        updateNativeWindowDimensions(surfaceOwner);
-    }
+    dispatch_surface_size();
 }
 
 static inline void poll_with_flags() {
@@ -873,9 +954,13 @@ static void wait_android_events(struct timespec* deadline)
     for (;;)
     {
         poll_android_mod_input();
-        if (update_flags != 0)
+        _GLFWwindow* window = surfaceOwner;
+        const bool canDispatchResize = window &&
+            (ownedByVulkan || window->android.mode == GLFW_ANDROID_WINDOW_MODE_SURFACE);
+        if (update_flags || pendingHovered || pendingVisible || (canDispatchResize && surfaceUpdated))
         {
             poll_with_flags();
+            dispatch_surface_size();
             return;
         }
 
@@ -904,7 +989,8 @@ static void wait_android_events(struct timespec* deadline)
             last_wait)
             break;
     }
-    process_flag_bits();
+    push_flag_events();
+    dispatch_surface_size();
 }
 
 void _glfwWaitEventsAndroid(void)
@@ -1085,75 +1171,78 @@ int _glfwGetIMEStatusAndroid(_GLFWwindow* window)
 }
 
 // Select a new EGLSurface
-EGLSurface _glfwManageEglSurfaceAndroid(_GLFWwindow* window) {
-    int wantedMode = GLFW_ANDROID_WINDOW_MODE_UNDEFINED;
-    int currentMode = window->android.mode;
-    if (window != surfaceOwner || surfaceDestroyed) wantedMode = GLFW_ANDROID_WINDOW_MODE_PBUFFER;
-    else wantedMode = GLFW_ANDROID_WINDOW_MODE_SURFACE;
-
-    if (currentMode != wantedMode) {
-        EGLSurface oldSurface = window->context.egl.surface;
-
-        eglMakeCurrent(_glfw.egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        if (oldSurface != EGL_NO_SURFACE) {
-            eglDestroySurface(_glfw.egl.display, oldSurface);
-        }
-
-        if (currentMode == GLFW_ANDROID_WINDOW_MODE_SURFACE) {
-            pthread_mutex_lock(&nw_egl_mutex);
-            pthread_cond_broadcast(&nw_egl_cond);
-            pthread_mutex_unlock(&nw_egl_mutex);
-            surfaceInUse = false;
-        }
-    } else {
+EGLSurface _glfwManageEglSurfaceAndroid(_GLFWwindow* window)
+{
+    const int currentMode = window->android.mode;
+    const bool isOwner = window == surfaceOwner && !ownedByVulkan;
+    pthread_mutex_lock(&nativeMutex);
+    const bool current = currentMode == GLFW_ANDROID_WINDOW_MODE_SURFACE
+        ? isOwner && nativeWindow && eglGeneration == nativeGeneration
+        : currentMode == GLFW_ANDROID_WINDOW_MODE_PBUFFER && (!isOwner || !nativeWindow);
+    pthread_mutex_unlock(&nativeMutex);
+    if (current)
         return window->context.egl.surface;
+
+    const EGLDisplay display = _glfw.egl.display;
+    const EGLConfig config = window->context.egl.config;
+    const EGLSurface oldSurface = window->context.egl.surface;
+    if (oldSurface != EGL_NO_SURFACE)
+    {
+        eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        eglDestroySurface(display, oldSurface);
+    }
+    if (currentMode == GLFW_ANDROID_WINDOW_MODE_SURFACE)
+        release_egl_native_window();
+
+    pthread_mutex_lock(&nativeMutex);
+    ANativeWindow* native = isOwner ? nativeWindow : NULL;
+    if (native)
+    {
+        ANativeWindow_acquire(native);
+        eglNativeWindow = native;
+        eglGeneration = nativeGeneration;
+        atomic_store(&surfaceUpdated, false);
+    }
+    pthread_mutex_unlock(&nativeMutex);
+
+    EGLSurface target = EGL_NO_SURFACE;
+    if (native)
+    {
+        // Use the display's default buffer dimensions and the EGL config's format.
+        ANativeWindow_setBuffersGeometry(native, 0, 0, window->android.visualId);
+        target = eglCreateWindowSurface(display, config, native, NULL);
+        if (target != EGL_NO_SURFACE)
+        {
+            window->android.mode = GLFW_ANDROID_WINDOW_MODE_SURFACE;
+            window->context.egl.surface = target;
+            updateNativeWindowDimensions(window, native);
+            return target;
+        }
+        release_egl_native_window();
     }
 
-    EGLDisplay  display = _glfw.egl.display;
-    EGLConfig  config = window->context.egl.config;
-    EGLSurface newSurface;
-
-    switch (wantedMode) {
-        case GLFW_ANDROID_WINDOW_MODE_PBUFFER: {
-            const EGLint attribs[] = {
-                    EGL_WIDTH, window->android.width,
-                    EGL_HEIGHT, window->android.height,
-                    EGL_NONE
-            };
-            LOGI("Configure pbuffer for inactive window");
-            newSurface = eglCreatePbufferSurface(display, config, attribs);
-        } break;
-        case GLFW_ANDROID_WINDOW_MODE_SURFACE: {
-            LOGI("Configure native window: %p", nativeWindow);
-            updateNativeWindowDimensions(window);
-            surfaceInUse = true;
-            newSurface = eglCreateWindowSurface(display, config, nativeWindow, NULL);
-        } break;
-        default:
-            abort();
-    }
-
-    window->android.mode = wantedMode;
-    window->context.egl.surface = newSurface;
-    return newSurface;
+    const EGLint attribs[] = {
+        EGL_WIDTH, window->android.width,
+        EGL_HEIGHT, window->android.height,
+        EGL_NONE
+    };
+    target = eglCreatePbufferSurface(display, config, attribs);
+    window->android.mode = target == EGL_NO_SURFACE
+        ? GLFW_ANDROID_WINDOW_MODE_UNDEFINED : GLFW_ANDROID_WINDOW_MODE_PBUFFER;
+    window->context.egl.surface = target;
+    return target;
 }
 
-// Check if the surface has been changed before attempting to swap buffers
-GLFWbool _glfwSwapBuffersAttentionEglAndroid(_GLFWwindow* window) {
-    if(window == surfaceOwner && !ownedByVulkan) {
-        switch (window->android.mode) {
-            case GLFW_ANDROID_WINDOW_MODE_UNDEFINED: return true;
-            case GLFW_ANDROID_WINDOW_MODE_SURFACE: return surfaceDestroyed || surfaceUpdated;
-            case GLFW_ANDROID_WINDOW_MODE_PBUFFER: return !surfaceDestroyed;
-        }
-    } else {
-        switch (window->android.mode) {
-            case GLFW_ANDROID_WINDOW_MODE_UNDEFINED:
-            case GLFW_ANDROID_WINDOW_MODE_SURFACE:
-                return true;
-        }
-    }
-    return false;
+GLFWbool _glfwSwapBuffersAttentionEglAndroid(_GLFWwindow* window)
+{
+    const bool isOwner = window == surfaceOwner && !ownedByVulkan;
+    pthread_mutex_lock(&nativeMutex);
+    const bool available = isOwner && nativeWindow;
+    const bool recreate = window->android.mode == GLFW_ANDROID_WINDOW_MODE_UNDEFINED ||
+        (window->android.mode == GLFW_ANDROID_WINDOW_MODE_SURFACE
+            ? !available || eglGeneration != nativeGeneration : available);
+    pthread_mutex_unlock(&nativeMutex);
+    return recreate;
 }
 
 const char* _glfwGetScancodeNameAndroid(int scancode)
@@ -1422,24 +1511,33 @@ VkResult _glfwCreateWindowSurfaceAndroid(VkInstance instance,
         return VK_ERROR_EXTENSION_NOT_PRESENT;
     }
 
-    ownedByVulkan = true;
+    if (window != surfaceOwner)
+        return VK_ERROR_NATIVE_WINDOW_IN_USE_KHR;
 
-    // Wait for a new window to become available
-    if(nativeWindow == NULL) {
-        pthread_mutex_lock(&nw_vulkan_mutex);
-        pthread_cond_wait(&nw_vulkan_cond, &nw_vulkan_mutex);
-        pthread_mutex_unlock(&nw_vulkan_mutex);
+    struct timespec deadline;
+    const bool canWait = native_deadline(&deadline);
+    pthread_mutex_lock(&nativeMutex);
+    while (!nativeWindow && canWait)
+    {
+        if (pthread_cond_timedwait(&nativeChanged, &nativeMutex, &deadline) != 0)
+            break;
     }
+    ANativeWindow* native = nativeWindow;
+    if (native)
+        ANativeWindow_acquire(native);
+    pthread_mutex_unlock(&nativeMutex);
+    if (!native)
+        return VK_ERROR_SURFACE_LOST_KHR;
 
-    _glfwDisablePrerotationAndroid(nativeWindow);
-
+    _glfwDisablePrerotationAndroid(native);
     memset(&sci, 0, sizeof(sci));
     sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
-
-    //TODO vulkan native window
-    sci.window = nativeWindow;
+    sci.window = native;
 
     err = vkCreateAndroidSurfaceKHR(instance, &sci, allocator, surface);
+    ANativeWindow_release(native);
+    if (err == VK_SUCCESS)
+        ownedByVulkan = true;
     if (err)
     {
         _glfwInputError(GLFW_PLATFORM_ERROR,
@@ -1459,49 +1557,69 @@ void android_notify_init(){
 JNIEXPORT void JNICALL
 Java_git_artdeell_dnbootstrap_glfw_GLFW_nativeSurfaceCreated(JNIEnv *env, jclass clazz,
                                                                          jobject surface) {
-    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
-    ANativeWindow_acquire(window);
-    LOGI("Acquired native window: %p", window);
-    nativeWindow = window;
-    surfaceDestroyed = false;
-    if(ownedByVulkan) {
-        pthread_mutex_lock(&nw_vulkan_mutex);
-        pthread_cond_broadcast(&nw_vulkan_cond);
-        pthread_mutex_unlock(&nw_vulkan_mutex);
+    ANativeWindow* window = surface ? ANativeWindow_fromSurface(env, surface) : NULL;
+    if (!window)
+    {
+        LOGE("Could not acquire the new Android surface");
+        return;
     }
+
+    pthread_mutex_lock(&nativeMutex);
+    ANativeWindow* old = nativeWindow;
+    nativeWindow = window;
+    nativeGeneration++;
+    atomic_store(&surfaceUpdated, true);
+    pthread_cond_broadcast(&nativeChanged);
+    pthread_mutex_unlock(&nativeMutex);
+    if (old)
+        ANativeWindow_release(old);
+    wake_android_input();
 }
 
 JNIEXPORT void JNICALL
 Java_git_artdeell_dnbootstrap_glfw_GLFW_nativeSurfaceUpdated(JNIEnv *env, jclass clazz) {
-    surfaceUpdated = true;
+    pthread_mutex_lock(&nativeMutex);
+    if (nativeWindow)
+        atomic_store(&surfaceUpdated, true);
+    pthread_mutex_unlock(&nativeMutex);
+    wake_android_input();
 }
 
 JNIEXPORT void JNICALL
-Java_git_artdeell_dnbootstrap_glfw_GLFW_nativeSurfaceDestroyed(JNIEnv *env,
-                                                                           jclass clazz) {
-    surfaceDestroyed = true;
-    if(!ownedByVulkan && surfaceInUse) {
-        pthread_mutex_lock(&nw_egl_mutex);
-        pthread_cond_wait(&nw_egl_cond, &nw_egl_mutex);
-        LOGI("Unhalted after window destruction");
-        ANativeWindow_release(nativeWindow);
-        nativeWindow = NULL;
-        pthread_mutex_unlock(&nw_egl_mutex);
-    }else {
-        ANativeWindow_release(nativeWindow);
-        nativeWindow = NULL;
+Java_git_artdeell_dnbootstrap_glfw_GLFW_nativeSurfaceDestroyed(JNIEnv *env, jclass clazz) {
+    struct timespec deadline;
+    const bool canWait = native_deadline(&deadline);
+    pthread_mutex_lock(&nativeMutex);
+    ANativeWindow* old = nativeWindow;
+    const uint64_t generation = nativeGeneration;
+    nativeWindow = NULL;
+    nativeGeneration++;
+    atomic_store(&surfaceUpdated, false);
+
+    // EGL still holds its own reference until the render thread detaches.
+    // Do not block ART forever when the game isn't swapping buffers.
+    while (old && eglNativeWindow && eglGeneration == generation && canWait)
+    {
+        if (pthread_cond_timedwait(&nativeChanged, &nativeMutex, &deadline) != 0)
+            break;
     }
-
+    pthread_mutex_unlock(&nativeMutex);
+    if (old)
+        ANativeWindow_release(old);
 }
-
 
 JNIEXPORT void JNICALL
 Java_git_artdeell_dnbootstrap_glfw_GLFW_sendMousePosition0__DD(JNIEnv *env, jclass clazz,
                                                           jdouble v1, jdouble v2) {
-    _glfw.android.xcursor = v1;
-    _glfw.android.ycursor = v2;
-    update_flags |= FLAG_MOUSE_POS;
-    _input_queue_wait_unlock(&input_queue);
+    pthread_mutex_lock(&inputLifetimeMutex);
+    if (inputReady)
+    {
+        pendingMouseX = v1;
+        pendingMouseY = v2;
+        atomic_fetch_or(&update_flags, FLAG_MOUSE_POS);
+        _input_queue_wait_unlock(&input_queue);
+    }
+    pthread_mutex_unlock(&inputLifetimeMutex);
 }
 
 JNIEXPORT void JNICALL
@@ -1607,17 +1725,11 @@ void _glfwSendJoystickConnectEvent(void) {
 JNIEXPORT void JNICALL
 Java_git_artdeell_dnbootstrap_glfw_GLFW_nativeSetWindowAttribs(JNIEnv *env, jclass clazz,
                                                                jint attrib, jboolean value) {
-    if(!surfaceOwner) return;
-    switch(attrib){
-        case GLFW_HOVERED:
-            surfaceOwner->android.hovered = value ? GLFW_TRUE : GLFW_FALSE;
-            break;
-        case GLFW_VISIBLE:
-            if(value) _glfwShowWindowAndroid(surfaceOwner);
-            else _glfwHideWindowAndroid(surfaceOwner);
-            break;
-        default:
-            _glfwInputError(GLFW_INVALID_ENUM, "Unsupported window attribute");
-            break;
+    switch (attrib)
+    {
+        case GLFW_HOVERED: atomic_store(&pendingHovered, value ? 1 : -1); break;
+        case GLFW_VISIBLE: atomic_store(&pendingVisible, value ? 1 : -1); break;
+        default: LOGE("Unsupported window attribute: %d", attrib); return;
     }
+    wake_android_input();
 }

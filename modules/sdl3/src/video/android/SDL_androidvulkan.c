@@ -34,6 +34,7 @@
 #include "SDL_androidwindow.h"
 
 #include "SDL_androidvulkan.h"
+#include "../../core/android/SDL_android.h"
 
 #include <mojoexec.h>
 
@@ -122,7 +123,6 @@ bool Android_Vulkan_CreateSurface(SDL_VideoDevice *_this,
                                  const struct VkAllocationCallbacks *allocator,
                                  VkSurfaceKHR *surface)
 {
-    SDL_WindowData *windowData = window->internal;
     PFN_vkGetInstanceProcAddr vkGetInstanceProcAddr =
         (PFN_vkGetInstanceProcAddr)_this->vulkan_config.vkGetInstanceProcAddr;
     PFN_vkCreateAndroidSurfaceKHR vkCreateAndroidSurfaceKHR =
@@ -141,21 +141,18 @@ bool Android_Vulkan_CreateSurface(SDL_VideoDevice *_this,
                             " extension is not enabled in the Vulkan instance.");
     }
 
-    if (!windowData->native_window) {
-        // Try to fetch ANativeWindow first
-        windowData->native_window = Android_JNI_WaitForNativeWindow();
-        if(!windowData->native_window) {
-            // passing a NULL window violates Vulkan spec
-            return SDL_SetError("Android native window is not available for surface creation, usually because of backgrounding");
-        }
+    ANativeWindow *native = Android_JNI_AcquireNativeWindow(window);
+    if (!native) {
+        return SDL_SetError("Android native window is not available for surface creation, usually because of backgrounding");
     }
 
     SDL_zero(createInfo);
     createInfo.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
     createInfo.pNext = NULL;
     createInfo.flags = 0;
-    createInfo.window = windowData->native_window;
+    createInfo.window = native;
     result = vkCreateAndroidSurfaceKHR(instance, &createInfo, allocator, surface);
+    ANativeWindow_release(native);
     if (result != VK_SUCCESS) {
         if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
             return SDL_SetError("vkCreateAndroidSurfaceKHR failed: %s, was the window created with SDL_WINDOW_VULKAN?", SDL_Vulkan_GetResultString(result));

@@ -21,7 +21,7 @@ public class GLFWDisplay implements DisplayImplementation {
     private static boolean focused, visible, closeRequested, resized, hovered;
     private static int width, height, x, y;
 
-    private static final ByteBuffer mouseEventBuffer = nGetMouseEventBuffer().order(ByteOrder.nativeOrder());
+    private static final ByteBuffer mouseTransfer = ByteBuffer.allocateDirect(50 * Mouse.EVENT_SIZE);
     private static final ByteBuffer keyboardTransfer = ByteBuffer.allocateDirect(50 * Keyboard.EVENT_SIZE);
     private static final ByteBuffer mouseKeyBuffer = nGetMouseKeyBuffer();
     private static final IntBuffer mouseBuffer = nGetMouseBuffer().order(ByteOrder.nativeOrder()).asIntBuffer();
@@ -99,7 +99,6 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public DisplayMode init() throws LWJGLException {
-        assert mouseEventBuffer.capacity() == Mouse.EVENT_SIZE * 49;
         return nInit();
     }
 
@@ -128,8 +127,7 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public void update() {
-        int mouseEvents = (int)nPollEvents();
-        mouseEventBuffer.position(0).limit(mouseEvents * Mouse.EVENT_SIZE);
+        nPollEvents();
     }
 
     public void reshape(int x, int y, int width, int height) {
@@ -193,10 +191,11 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public void createMouse() throws LWJGLException {
+        nSetMouseCreated(true);
     }
 
     public void destroyMouse() {
-
+        nSetMouseCreated(false);
     }
 
     public void pollMouse(IntBuffer coord_buffer, ByteBuffer buttons) {
@@ -209,7 +208,14 @@ public class GLFWDisplay implements DisplayImplementation {
     }
 
     public void readMouse(ByteBuffer buffer) {
-        buffer.put(mouseEventBuffer);
+        // Preserve unread Java events and leave excess complete records queued natively.
+        int limit = Math.min(buffer.remaining(), mouseTransfer.capacity()) / Mouse.EVENT_SIZE;
+        if (limit == 0) return;
+        int events = nDrainMouse(mouseTransfer, limit);
+        if (events != 0) {
+            mouseTransfer.position(0).limit(events * Mouse.EVENT_SIZE);
+            buffer.put(mouseTransfer);
+        }
     }
 
     public void grabMouse(boolean grab) {
@@ -300,13 +306,14 @@ public class GLFWDisplay implements DisplayImplementation {
     private static native void nAttachWindow(long handle, boolean resizable);
     private static native void nDetachWindow();
     private static native void nSetTitle(String title);
-    private static native long nPollEvents();
+    private static native void nPollEvents();
     private static native void nEnableGrab(boolean grabbing);
     private static native ByteBuffer nGetMouseBuffer();
     private static native ByteBuffer nGetMouseKeyBuffer();
     private static native int nDrainKeyboard(ByteBuffer destination, int limit);
     private static native void nResetKeyboard();
-    private static native ByteBuffer nGetMouseEventBuffer();
+    private static native int nDrainMouse(ByteBuffer destination, int limit);
+    private static native void nSetMouseCreated(boolean created);
 
     @SuppressWarnings("unused")
     private static void cUpdateWindowSize(final int width, final int height) {

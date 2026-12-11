@@ -24,17 +24,9 @@ static GLFWmonitor* primaryMonitor = NULL;
 static GLFWwindow* attachedWindow = NULL;
 static JNIEnv *callbackEnv;
 
-#define EVENT_BUFFER_SIZE (49)
-
-#define EVENT_BUFFER(NAME, EVTYPE)    \
-static struct {                       \
-    jint count;                       \
-    EVTYPE events[EVENT_BUFFER_SIZE]; \
-} NAME = {                            \
-    .count = 0                        \
-};                                    \
-
-EVENT_BUFFER(mouse, MouseEvent)
+static InputEventQueue mouse;
+static bool mouseCreated;
+static bool mouseAllocationFailed;
 static KeyEventQueue keyboard;
 static bool keyboardAllocationFailed;
 
@@ -79,14 +71,21 @@ GLFW_CALLBACK(WindowCloseRequested,,ARGS(true),{
     glfwSetWindowShouldClose(attachedWindow, GLFW_FALSE);
 })
 
-static jint getNextEventIndex(jint *count) {
-    jint index = *count;
-    if (index >= EVENT_BUFFER_SIZE) index = 0;
-    (*count) = index + 1;
-    return index;
+static void enqueueMouseEvent(MouseEvent event) {
+    if (!mouseCreated) return;
+    if (!inputQueueReserve(&mouse, 1, sizeof(MouseEvent))) {
+        mouseAllocationFailed = true;
+        return;
+    }
+    inputQueuePush(&mouse, &event, sizeof(MouseEvent));
 }
 
-#define NEXT_EVENT(QUEUE) &QUEUE.events[getNextEventIndex(&QUEUE.count)];
+static void resetMouseEvents(void) {
+    inputQueueReset(&mouse);
+    mouseAllocationFailed = false;
+    mouseMoved = false;
+    mouseBuffer = (MouseBuffer){0};
+}
 
 static void callbackKey(GLFWwindow* window, int key, int scancode, int action, int mods) {
     if (window != attachedWindow) return;
@@ -121,42 +120,32 @@ static void callbackChar(GLFWwindow* window, unsigned int codepoint) {
 
 static void callbackMouseButton(GLFWwindow* window, int button, int action, int mods) {
     if (window != attachedWindow) return;
-    MouseEvent *pendingEvent = NEXT_EVENT(mouse);
     double x = 0, y = 0;
     if (!isInGrabMode) glfwGetCursorPos(window, &x, &y);
-    pendingEvent->x = (jint) x;
-    pendingEvent->y = isInGrabMode ? 0 : (jint) (windowHeight - y);
-    pendingEvent->dwheel = 0;
-
-    pendingEvent->button = (jbyte) button;
     const jbyte button_on = (action == GLFW_PRESS) ? 1 : 0;
-    pendingEvent->state = button_on;
+    enqueueMouseEvent((MouseEvent){
+        .button = (jbyte)button, .state = button_on,
+        .x = (jint)x, .y = isInGrabMode ? 0 : (jint)(windowHeight - y)
+    });
     if (button >= 0 && button < (int) sizeof mouseKeyBuffer) mouseKeyBuffer[button] = button_on;
 }
 
 static void callbackMouseWheel(GLFWwindow* window, double xoffset, double yoffset) {
     if (window != attachedWindow) return;
     jint wheelOffset = (jint) yoffset;
-    MouseEvent *pendingEvent = NEXT_EVENT(mouse);
-    pendingEvent->x = isInGrabMode ? 0 : mouseBuffer.x;
-    pendingEvent->y = isInGrabMode ? 0 : mouseBuffer.y;
-    pendingEvent->dwheel = wheelOffset;
-    pendingEvent->button = -1;
-    pendingEvent->state = 0;
+    enqueueMouseEvent((MouseEvent){
+        .button = -1, .x = isInGrabMode ? 0 : mouseBuffer.x,
+        .y = isInGrabMode ? 0 : mouseBuffer.y, .dwheel = wheelOffset
+    });
     mouseBuffer.dwheel += wheelOffset;
 }
 
 static void callbackMousePos(GLFWwindow* window, double xpos, double ypos) {
-    mouseMoved = true;
+    if (window == attachedWindow) mouseMoved = true;
 }
 
-static void submitMouseMovedEvent() {
-    MouseEvent *pendingEvent = NEXT_EVENT(mouse)
-    pendingEvent->x = mouseBuffer.x;
-    pendingEvent->y = mouseBuffer.y;
-    pendingEvent->dwheel = 0;
-    pendingEvent->button = -1;
-    pendingEvent->state = 0;
+static void submitMouseMovedEvent(void) {
+    enqueueMouseEvent((MouseEvent){.button = -1, .x = mouseBuffer.x, .y = mouseBuffer.y});
 }
 
 JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_sInit(JNIEnv *env, jclass clazz, jobject keyDownBuffer) {
@@ -222,6 +211,8 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nSetTitle(JNIEnv *env, 
 
 JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nEnableGrab(JNIEnv *env, jclass clazz, jboolean enable) {
     if (attachedWindow == NULL) return;
+    // Mouse.setGrabbed resets Java's queue; do not keep native deltas in the old coordinate space.
+    if (isInGrabMode != enable) resetMouseEvents();
     isInGrabMode = enable;
     glfwSetInputMode(attachedWindow, GLFW_CURSOR, enable ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
     if (enable) glfwSetCursorPos(attachedWindow, 0, 0);
@@ -262,6 +253,7 @@ JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nDetachWindow(JNIEnv *e
     glfwSetScrollCallback(attachedWindow, NULL);
     glfwHideWindow(attachedWindow);
     attachedWindow = NULL;
+    resetMouseEvents();
 }
 
 JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetMouseBuffer(JNIEnv *env, jclass clazz) {
@@ -291,8 +283,27 @@ JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nDrainKeyboard(JNIEnv *
     return (jint)keyQueueRead(&keyboard, target, (size_t)limit);
 }
 
-JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetMouseEventBuffer(JNIEnv *env, jclass clazz) {
-    return (*env)->NewDirectByteBuffer(env, &mouse.events, sizeof(mouse.events));
+JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nSetMouseCreated(JNIEnv *env, jclass clazz, jboolean created) {
+    resetMouseEvents();
+    mouseCreated = created;
+}
+
+JNIEXPORT jint JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nDrainMouse(JNIEnv *env, jclass clazz, jobject buffer, jint limit) {
+    if (mouseAllocationFailed) {
+        mouseAllocationFailed = false;
+        jclass oom = (*env)->FindClass(env, "java/lang/OutOfMemoryError");
+        if (oom != NULL) (*env)->ThrowNew(env, oom, "Cannot grow GLFW mouse event queue");
+        return 0;
+    }
+    if (limit <= 0 || !mouse.count) return 0;
+    void *target = (*env)->GetDirectBufferAddress(env, buffer);
+    const jlong bytes = (*env)->GetDirectBufferCapacity(env, buffer);
+    if (!target || bytes < (jlong)limit * (jlong)sizeof(MouseEvent)) {
+        jclass error = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+        if (error != NULL) (*env)->ThrowNew(env, error, "Invalid GLFW mouse transfer buffer");
+        return 0;
+    }
+    return (jint)inputQueueRead(&mouse, target, (size_t)limit, sizeof(MouseEvent));
 }
 
 JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetMouseKeyBuffer(JNIEnv *env, jclass clazz) {
@@ -300,9 +311,9 @@ JNIEXPORT jobject JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nGetMouseKeyBuffer(J
 }
 
 
-JNIEXPORT jlong JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nPollEvents(JNIEnv *env, jclass clazz) {
+JNIEXPORT void JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nPollEvents(JNIEnv *env, jclass clazz) {
     glfwPollEvents();
-    if (mouseMoved) {
+    if (mouseMoved && attachedWindow != NULL) {
         double xpos, ypos;
         glfwGetCursorPos(attachedWindow, &xpos, &ypos);
         if (isInGrabMode) {
@@ -318,7 +329,4 @@ JNIEXPORT jlong JNICALL Java_org_lwjgl_opengl_GLFWDisplay_nPollEvents(JNIEnv *en
     }else if (isInGrabMode) {
         mouseBuffer.x = mouseBuffer.y = 0;
     }
-    jlong mouseCount = mouse.count;
-    mouse.count = 0;
-    return mouseCount;
 }

@@ -1254,22 +1254,24 @@ JNIEXPORT void JNICALL SDL_JAVA_INTERFACE(onNativeSurfaceCreated)(JNIEnv *env, j
     SDL_LockMutex(Android_ActivityMutex);
 
     ANativeWindow *window = Android_JNI_GetNativeWindow();
-    if(window) {
-        SDL_SetAtomicInt(&Android_WindowAvailable, true);
-    }
+    SDL_SetAtomicInt(&Android_WindowAvailable, window != NULL);
 
     if (Android_Window) {
         SDL_WindowData *data = Android_Window->internal;
 
+        if (data->native_window) {
+            ANativeWindow_release(data->native_window);
+        }
         data->native_window = window;
         SDL_SetPointerProperty(SDL_GetWindowProperties(Android_Window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, data->native_window);
         if (data->native_window == NULL) {
             SDL_SetError("Could not fetch native window from UI thread");
         }
-        SDL_SetAtomicInt(&data->surface_mode, SDL_ANDROID_WINDOW_PLATFORM);
+        SDL_SetAtomicInt(&data->surface_mode, window ? SDL_ANDROID_WINDOW_PLATFORM : SDL_ANDROID_WINDOW_OFFSCREEN);
         SDL_SetAtomicInt(&data->surface_changed, true);
+    } else if (window) {
+        ANativeWindow_release(window);
     }
-
 
     SDL_BroadcastCondition(Android_WindowCondition);
 
@@ -2933,31 +2935,31 @@ ANativeWindow *Android_JNI_GetNativeWindow(void)
     return anw;
 }
 
-ANativeWindow *Android_JNI_WaitForNativeWindow(void)
+ANativeWindow *Android_JNI_AcquireNativeWindow(SDL_Window *window)
 {
-    ANativeWindow *anw = NULL;
-    jobject s;
-
-    if(!SDL_GetAtomicInt(&Android_WindowAvailable)) {
-        SDL_Log("ANativeWindow is not yet available, waiting till it arrives...");
-        SDL_LockMutex(Android_LifecycleMutex);
-        SDL_WaitCondition(Android_WindowCondition, Android_LifecycleMutex);
-        SDL_UnlockMutex(Android_LifecycleMutex);
-    }
-
-    JNIEnv *env = Android_JNI_GetEnv();
-    s = (*env)->CallStaticObjectMethod(env, mActivityClass, midGetNativeSurface);
-    if(s) {
-        anw = ANativeWindow_fromSurface(env, s);
-        if (anw) {
-            (*env)->DeleteLocalRef(env, s);
-            SDL_Log("Native window fetched : %p", anw);
+    ANativeWindow *native = NULL;
+    const Uint64 deadline = SDL_GetTicks() + 500;
+    // The condition's predicate, its publisher, and native_window ownership
+    // all use Android_ActivityMutex. Never return an unretained window pointer.
+    SDL_LockMutex(Android_ActivityMutex);
+    while (window == Android_Window && !SDL_GetAtomicInt(&Android_WindowAvailable)) {
+        const Uint64 now = SDL_GetTicks();
+        if (now >= deadline ||
+            !SDL_WaitConditionTimeout(Android_WindowCondition, Android_ActivityMutex, (Sint32)(deadline - now))) {
+            break;
         }
     }
-    if(!anw) {
-        SDL_Log("WTF??? Surface was supposed to fetch normally, but it's NULL");
+    if (window == Android_Window) {
+        SDL_WindowData *data = window->internal;
+        if (data && data->native_window) {
+            native = data->native_window;
+            ANativeWindow_acquire(native);
+        } else if (SDL_GetAtomicInt(&Android_WindowAvailable)) {
+            native = Android_JNI_GetNativeWindow();
+        }
     }
-    return anw;
+    SDL_UnlockMutex(Android_ActivityMutex);
+    return native;
 }
 
 SDL_DisplayOrientation Android_JNI_GetDisplayNaturalOrientation(void)

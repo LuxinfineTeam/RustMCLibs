@@ -90,8 +90,6 @@ bool Android_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
         goto endfunction;
     }
 
-    ANativeWindow *anw = Android_JNI_GetNativeWindow();
-
     SDL_WindowData *data;
 
     // Set orientation
@@ -113,6 +111,7 @@ bool Android_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Proper
         goto endfunction;
     }
 
+    ANativeWindow *anw = Android_JNI_GetNativeWindow();
     data->native_window = anw;
 
     // CreateOffscreenWindow() is for additional windows, here we still create it as the main one
@@ -257,9 +256,9 @@ void Android_ManageSurface(SDL_VideoDevice *_this, SDL_Window *window) {
             SDL_Log("Window %s is now offscreen!", window->title);
             break;
         case SDL_ANDROID_WINDOW_PLATFORM:
-            // For platform surface we need to fetch an ANativeWindow
-            // The method below will block this thread till the ANativeWindow arrives
-            data->native_window = Android_JNI_GetNativeWindow();
+            if (!data->native_window) {
+                data->native_window = Android_JNI_GetNativeWindow();
+            }
             if(!data->native_window) {
                 SDL_Log("Unable to fetch ANativeWindow, switching to offscreen");
                 SDL_SetAtomicInt(&data->surface_mode, SDL_ANDROID_WINDOW_OFFSCREEN);
@@ -292,11 +291,13 @@ void Android_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
     SDL_SetMouseFocus(window);
     SDL_SetKeyboardFocus(window);
 
+    Android_LockActivityMutex();
     Android_Window = window;
 
     // See Android_GLES_SwapWindow(). This will automatically fetch ANativeWindow and create a platform surface
     SDL_SetAtomicInt(&data->surface_mode, SDL_ANDROID_WINDOW_PLATFORM);
     SDL_SetAtomicInt(&data->surface_changed, true);
+    Android_UnlockActivityMutex();
 }
 
 void Android_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
@@ -308,9 +309,15 @@ void Android_HideWindow(SDL_VideoDevice *_this, SDL_Window *window)
     if(!data) {
         return;
     }
-    data->native_window = NULL;
+    Android_LockActivityMutex();
+    if (data->native_window) {
+        SDL_SetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+        ANativeWindow_release(data->native_window);
+        data->native_window = NULL;
+    }
     SDL_SetAtomicInt(&data->surface_mode, SDL_ANDROID_WINDOW_OFFSCREEN);
     SDL_SetAtomicInt(&data->surface_changed, true);
+    Android_UnlockActivityMutex();
 }
 
 static void Android_DestroyOffscreenWindow(SDL_VideoDevice *_this, SDL_Window *window)
@@ -323,6 +330,9 @@ static void Android_DestroyOffscreenWindow(SDL_VideoDevice *_this, SDL_Window *w
             SDL_EGL_DestroySurface(_this, data->egl_surface);
         }
 #endif
+        if (data->native_window) {
+            ANativeWindow_release(data->native_window);
+        }
         SDL_free(window->internal);
         window->internal = NULL;
     }

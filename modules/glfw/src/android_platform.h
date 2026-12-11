@@ -95,7 +95,7 @@ typedef struct _GLFWwindowAndroid
     GLFWbool        floating;
     GLFWbool        transparent;
     float           opacity;
-    int             mode;
+    _Atomic int             mode;
     EGLint          visualId;
 } _GLFWwindowAndroid;
 

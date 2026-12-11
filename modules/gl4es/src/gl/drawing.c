@@ -1,3 +1,5 @@
+#include <limits.h>
+
 #include "../glx/hardext.h"
 #include "array.h"
 #include "enum_info.h"
@@ -753,339 +755,58 @@ void gl4es_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
 void glDrawArrays(GLenum mode, GLint first, GLsizei count) AliasExport("gl4es_glDrawArrays");
 void glDrawArraysEXT(GLenum mode, GLint first, GLsizei count) AliasExport("gl4es_glDrawArrays");
 
-void gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, const GLsizei *counts, GLsizei primcount)
-{
-    if(!primcount) {
-        noerrorShim();
+// MultiDraw is equivalent to consecutive draws. Keep one implementation of
+// render-list ownership, index conversion and GLES dispatch for each draw type.
+static bool validate_multi_draw(const GLsizei *counts, GLsizei primcount) {
+    if (primcount < 0) {
+        errorShim(GL_INVALID_VALUE);
+        return false;
+    }
+    for (GLsizei i = 0; i < primcount; ++i) {
+        if (counts[i] < 0) {
+            errorShim(GL_INVALID_VALUE);
+            return false;
+        }
+    }
+    noerrorShim();
+    return true;
+}
+
+void gl4es_glMultiDrawArrays(GLenum mode, const GLint *firsts, const GLsizei *counts, GLsizei primcount) {
+    if (!validate_multi_draw(counts, primcount))
         return;
-    }
-    bool compiling = (glstate->list.active);
-    bool intercept = should_intercept_render(mode);
-
-    GLsizei maxcount=counts[0];
-    GLsizei mincount=counts[0];
-    for (int i=1; i<primcount; i++) {
-        if(counts[i]>maxcount) maxcount=counts[i];
-        if(counts[i]<mincount) mincount=counts[i];
-    }
-    //BATCH Mode
-    if(!compiling) {
-        if(!intercept && glstate->list.pending && maxcount>MAX_BATCH)    // too large and will not intercept, stop the BATCH
-            gl4es_flush();
-        else if((!intercept && !glstate->list.pending && mincount<MIN_BATCH) 
-            || (intercept && globals4es.maxbatch)) {
-            compiling = true;
-            glstate->list.pending = 1;
-            glstate->list.active = alloc_renderlist();
+    for (GLsizei i = 0; i < primcount; ++i) {
+        if (firsts[i] < 0 || firsts[i] > INT_MAX - counts[i]) {
+            errorShim(GL_INVALID_VALUE);
+            return;
         }
     }
-    renderlist_t *list = NULL;
-
-    GLenum err = 0;
-       
-    for (int i=0; i<primcount; i++) {
-        GLsizei count = adjust_vertices(mode, counts[i]);
-        GLint first = firsts[i];
-
-        if (count<0) {
-            err = GL_INVALID_VALUE;
-            continue;
-        }
-        if (count==0) {
-            continue;
-        }
-
-        if (compiling) {
-            if(globals4es.mergelist && glstate->list.active->stage>=STAGE_DRAW && is_list_compatible(glstate->list.active) && !glstate->list.active->use_glstate) {
-                glstate->list.active = NewDrawStage(glstate->list.active, mode);
-                glstate->list.active = arrays_add_renderlist(glstate->list.active, mode, first, count+first, NULL, 0);
-                NewStage(glstate->list.active, STAGE_POSTDRAW);
-                continue;
-            }
-
-            NewStage(glstate->list.active, STAGE_DRAW);
-            glstate->list.active = arrays_to_renderlist(glstate->list.active, mode, first, count+first);
-            NewStage(glstate->list.active, STAGE_POSTDRAW);
-
-            continue;
-        }
-
-        if (glstate->polygon_mode == GL_POINT && mode>=GL_TRIANGLES)
-            mode = GL_POINTS;
-
-        if (intercept) {
-            if(list) {
-                NewStage(list, STAGE_DRAW);
-            }
-            if(globals4es.mergelist && list->stage>=STAGE_DRAW && is_list_compatible(list) && !list->use_glstate) {
-                list = NewDrawStage(list, mode);
-                list = arrays_add_renderlist(list, mode, first, count+first, NULL, 0);
-                NewStage(list, STAGE_POSTDRAW);
-            }
-            else
-                list = arrays_to_renderlist(NULL, mode, first, count+first);
-        } else {
-            if (mode==GL_QUADS) {
-                // TODO: move those static in glstate
-                static GLushort *indices = NULL;
-                static int indcnt = 0;
-                static int indfirst = 0;
-                int realfirst = ((first%4)==0)?0:first;
-                int realcount = count + (first-realfirst);
-                if((indcnt < realcount) || (indfirst!=realfirst)) {
-                    if(indcnt < realcount) {
-                        indcnt = realcount;
-                        if (indices) free(indices);
-                        indices = (GLushort*)malloc(sizeof(GLushort)*(indcnt*3/2));
-                    }
-                    indfirst = realfirst;
-                    GLushort *p = indices;
-                    for (int i=0, j=indfirst; i+3<indcnt; i+=4, j+=4) {
-                            *(p++) = j + 0;
-                            *(p++) = j + 1;
-                            *(p++) = j + 2;
-
-                            *(p++) = j + 0;
-                            *(p++) = j + 2;
-                            *(p++) = j + 3;
-                    }
-                }
-                glDrawElementsCommon(GL_TRIANGLES, 0, count*3/2, count, indices+(first-indfirst)*3/2, NULL, 1);
-                continue;
-            }
-
-            glDrawElementsCommon(mode, first, count, count, NULL, NULL, 1);
-        }
+    for (GLsizei i = 0; i < primcount; ++i) {
+        if (counts[i])
+            gl4es_glDrawArrays(mode, firsts[i], counts[i]);
     }
-    if(list) {
-        list = end_renderlist(list);
-        draw_renderlist(list);
-        free_renderlist(list);
+}
+
+void gl4es_glMultiDrawElements(GLenum mode, GLsizei *counts, GLenum type, const void *const *indices, GLsizei primcount) {
+    if (!validate_multi_draw(counts, primcount))
+        return;
+    for (GLsizei i = 0; i < primcount; ++i) {
+        if (counts[i])
+            gl4es_glDrawElements(mode, counts[i], type, indices[i]);
     }
-    if(err)
-        errorShim(err);
-    else
-        errorGL();
+}
+
+void gl4es_glMultiDrawElementsBaseVertex(GLenum mode, GLsizei *counts, GLenum type, const void *const *indices,
+                                       GLsizei primcount, const GLint *basevertex) {
+    if (!validate_multi_draw(counts, primcount))
+        return;
+    for (GLsizei i = 0; i < primcount; ++i) {
+        if (counts[i])
+            gl4es_glDrawElementsBaseVertex(mode, counts[i], type, indices[i], basevertex[i]);
+    }
 }
 void glMultiDrawArrays(GLenum mode, const GLint *first, const GLsizei *count, GLsizei primcount) AliasExport("gl4es_glMultiDrawArrays");
-
-void gl4es_glMultiDrawElements( GLenum mode, GLsizei *counts, GLenum type, const void * const *indices, GLsizei primcount)
-{
-    if(!primcount) {
-        noerrorShim();
-        return;
-    }
-    bool compiling = (glstate->list.active);
-    bool intercept = should_intercept_render(mode);
-
-    GLsizei maxcount=counts[0];
-    GLsizei mincount=counts[0];
-    for (int i=1; i<primcount; i++) {
-        if(counts[i]>maxcount) maxcount=counts[i];
-        if(counts[i]<mincount) mincount=counts[i];
-    }
-    //BATCH Mode
-    if(!compiling) {
-        if(!intercept && glstate->list.pending && maxcount>MAX_BATCH)    // too large and will not intercept, stop the BATCH
-            gl4es_flush();
-        else if((!intercept && !glstate->list.pending && mincount<MIN_BATCH) 
-            || (intercept && globals4es.maxbatch)) {
-            compiling = true;
-            glstate->list.pending = 1;
-            glstate->list.active = alloc_renderlist();
-        }
-    }
-    renderlist_t *list = NULL;
-    for (int i=0; i<primcount; i++) {
-        GLsizei count = adjust_vertices(mode, counts[i]);
-        
-        if (count<0) {
-            errorShim(GL_INVALID_VALUE);
-            continue;
-        }
-        if (count==0) {
-            noerrorShim();
-            continue;
-        }
-
-        noerrorShim();
-        GLushort *sindices = NULL;
-        GLuint *iindices = NULL;
-        bool need_free = !(
-            (type==GL_UNSIGNED_SHORT) || 
-            (!compiling && !intercept && type==GL_UNSIGNED_INT && hardext.elementuint)
-            );
-        if(need_free) {
-            sindices = copy_gl_array((glstate->vao->elements)?glstate->vao->elements->data + (uintptr_t)indices:indices,
-                type, 1, 0, GL_UNSIGNED_SHORT, 1, 0, count, NULL);
-        } else {
-            if(type==GL_UNSIGNED_INT)
-                iindices = (glstate->vao->elements)?(glstate->vao->elements->data + (uintptr_t)indices):(GLvoid*)indices;
-            else
-                sindices = (glstate->vao->elements)?(glstate->vao->elements->data + (uintptr_t)indices):(GLvoid*)indices;
-        }
-
-        if (compiling) {
-            // TODO, handle uint indices
-            renderlist_t *list = NULL;
-            GLsizei min, max;
-
-            NewStage(glstate->list.active, STAGE_DRAW);
-            list = glstate->list.active;
-
-            if(!need_free) {
-                GLushort *tmp = sindices;
-                sindices = (GLushort*)malloc(count*sizeof(GLushort));
-                memcpy(sindices, tmp, count*sizeof(GLushort));
-            }
-            normalize_indices_us(sindices, &max, &min, count);
-            list = arrays_to_renderlist(list, mode, min, max + 1);
-            list->indices = sindices;
-            list->ilen = count;
-            list->indice_cap = count;
-            //end_renderlist(list);
-            
-            if(glstate->list.pending) {
-                NewStage(glstate->list.active, STAGE_POSTDRAW);
-            } else {
-                glstate->list.active = extend_renderlist(list);
-            }
-            continue;
-        }
-
-        if (intercept) {
-            //TODO handling uint indices
-            renderlist_t *list = NULL;
-            GLsizei min, max;
-
-            if(!need_free) {
-                GLushort *tmp = sindices;
-                sindices = (GLushort*)malloc(count*sizeof(GLushort));
-                memcpy(sindices, tmp, count*sizeof(GLushort));
-            }
-            normalize_indices_us(sindices, &max, &min, count);
-            if(list) {
-                NewStage(list, STAGE_DRAW);
-            }
-            list = arrays_to_renderlist(list, mode, min, max + 1);
-            list->indices = sindices;
-            list->ilen = count;
-            list->indice_cap = count;
-            continue;
-        } else {
-            glDrawElementsCommon(mode, 0, count, 0, sindices, iindices, 1);
-            if(need_free)
-                free(sindices);
-        }
-    }
-    if(list) {
-        list = end_renderlist(list);
-        draw_renderlist(list);
-        free_renderlist(list);
-    }
-}
 void glMultiDrawElements( GLenum mode, GLsizei *count, GLenum type, const void * const *indices, GLsizei primcount) AliasExport("gl4es_glMultiDrawElements");
-
-void gl4es_glMultiDrawElementsBaseVertex( GLenum mode, GLsizei *counts, GLenum type, const void * const *indices, GLsizei primcount, const GLint * basevertex) {
-    //printf("glMultiDrawElementsBaseVertex(%s, %p, %s, @%p, %d, @%p), inlist=%i, pending=%d\n", PrintEnum(mode), count, PrintEnum(type), indices, primcount, basevertex, (glstate->list.active)?1:0, glstate->list.pending);
-    // divide the call, should try something better one day...
-    bool compiling = (glstate->list.active);
-    bool intercept = should_intercept_render(mode);
-    //BATCH Mode
-    GLsizei maxcount=counts[0];
-    GLsizei mincount=counts[0];
-    for (int i=1; i<primcount; i++) {
-        if(counts[i]>maxcount) maxcount=counts[i];
-        if(counts[i]<mincount) mincount=counts[i];
-    }
-    if(!compiling) {
-        if(!intercept && glstate->list.pending && maxcount>MAX_BATCH)    // too large and will not intercept, stop the BATCH
-            gl4es_flush();
-        else if((!intercept && !glstate->list.pending && mincount<MIN_BATCH) 
-            || (intercept && globals4es.maxbatch)) {
-            compiling = true;
-            glstate->list.pending = 1;
-            glstate->list.active = alloc_renderlist();
-        }
-    }
-    renderlist_t *list = NULL;
-    for (int i=0; i<primcount; i++) {
-        GLsizei count = adjust_vertices(mode, counts[i]);
-    
-        if (count<0) {
-            errorShim(GL_INVALID_VALUE);
-            continue;
-        }
-        if (count==0) {
-            noerrorShim();
-            continue;
-        }
-
-        noerrorShim();
-        GLushort *sindices = NULL;
-        GLuint *iindices = NULL;
-
-        if(type==GL_UNSIGNED_INT && hardext.elementuint && !compiling && !intercept)
-            iindices = copy_gl_array((glstate->vao->elements)?glstate->vao->elements->data + (uintptr_t)indices:indices,
-                type, 1, 0, GL_UNSIGNED_INT, 1, 0, count, NULL);
-        else
-            sindices = copy_gl_array((glstate->vao->elements)?glstate->vao->elements->data + (uintptr_t)indices:indices,
-                type, 1, 0, GL_UNSIGNED_SHORT, 1, 0, count, NULL);
-
-        if (compiling) {
-            // TODO, handle uint indices
-            renderlist_t *list = NULL;
-            GLsizei min, max;
-
-            NewStage(glstate->list.active, STAGE_DRAW);
-            list = glstate->list.active;
-
-            normalize_indices_us(sindices, &max, &min, count);
-            list = arrays_to_renderlist(list, mode, min + basevertex[i], max + basevertex[i] + 1);
-            list->indices = sindices;
-            list->ilen = count;
-            list->indice_cap = count;
-            //end_renderlist(list);
-            
-            if(glstate->list.pending) {
-                NewStage(glstate->list.active, STAGE_POSTDRAW);
-            } else {
-                glstate->list.active = extend_renderlist(list);
-            }
-            continue;
-        }
-
-        if (intercept) {
-            //TODO handling uint indices
-            GLsizei min, max;
-
-            normalize_indices_us(sindices, &max, &min, count);
-            if(list) {
-                NewStage(list, STAGE_DRAW);
-            }
-            list = arrays_to_renderlist(list, mode, min + basevertex[i], max + basevertex[i] + 1);
-            list->indices = sindices;
-            list->ilen = count;
-            list->indice_cap = count;
-            continue;
-        } else {
-            if(iindices)
-                for(int i=0; i<count; i++) iindices[i]+=basevertex[i];
-            else
-                for(int i=0; i<count; i++) sindices[i]+=basevertex[i];
-            glDrawElementsCommon(mode, 0, count, 0, sindices, iindices, 1);
-            if(iindices)
-                free(iindices);
-            else
-                free(sindices);
-        }
-    }
-    if(list) {
-        list = end_renderlist(list);
-        draw_renderlist(list);
-        free_renderlist(list);
-    }
-}
 void glMultiDrawElementsBaseVertex( GLenum mode, GLsizei *count, GLenum type, const void * const *indices, GLsizei primcount, const GLint * basevertex) AliasExport("gl4es_glMultiDrawElementsBaseVertex");
 void glMultiDrawElementsBaseVertexARB( GLenum mode, GLsizei *count, GLenum type, const void * const *indices, GLsizei primcount, const GLint * basevertex) AliasExport("gl4es_glMultiDrawElementsBaseVertex");
 
