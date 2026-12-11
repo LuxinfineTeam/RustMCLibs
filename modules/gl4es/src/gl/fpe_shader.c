@@ -195,6 +195,8 @@ const char* const* fpe_VertexShader(shaderconv_need_t* need, fpe_state_t *state)
     int texgens = 0;
     int texmats = 0;
     const char* fogp = hardext.highp?"highp":"mediump";
+    // Large atlases need more than mediump to distinguish neighboring texels.
+    const char* tex_precision = hardext.highp ? "highp" : "mediump";
 
     for (int i=0; i<hardext.maxtex; ++i) {
         if(state->texgen[i].texgen_s || state->texgen[i].texgen_t || state->texgen[i].texgen_r || state->texgen[i].texgen_q)
@@ -360,7 +362,7 @@ const char* const* fpe_VertexShader(shaderconv_need_t* need, fpe_state_t *state)
         if(need)
             t = (need->need_texs&(1<<i))?1:0;
         if(t) {
-            sprintf(buff, "varying %s _gl4es_TexCoord_%d;\n", texvecsize[t-1], i);
+            sprintf(buff, "varying %s %s _gl4es_TexCoord_%d;\n", tex_precision, texvecsize[t-1], i);
             ShadAppend(buff);
             headers++;
             if(state->texture[i].texmat) {
@@ -601,12 +603,16 @@ const char* const* fpe_VertexShader(shaderconv_need_t* need, fpe_state_t *state)
     // calculate texture coordinates
     if(comments)
         ShadAppend("// texturing\n");
-    if(texgens)
-        ShadAppend("vec4 tmp_tcoor;\n");
+    if(texgens) {
+        sprintf(buff, "%s vec4 tmp_tcoor;\n", tex_precision);
+        ShadAppend(buff);
+    }
     int spheremap = 0;
     int reflectmap = 0;
-    if(texmats)
-        ShadAppend("vec4 tmp_tex;\n");
+    if(texmats) {
+        sprintf(buff, "%s vec4 tmp_tex;\n", tex_precision);
+        ShadAppend(buff);
+    }
     for (int i=0; i<hardext.maxtex; i++) {
         int t = state->texture[i].textype;
         if(need && (need->need_texs&(1<<i)) && t==0)
@@ -761,7 +767,7 @@ const char* const* fpe_VertexShader(shaderconv_need_t* need, fpe_state_t *state)
             }
         }
         if(need_adjust[i]) {
-            sprintf(tmp, "uniform vec2 _gl4es_TexAdjust_%d;\n", i);
+            sprintf(tmp, "uniform %s vec2 _gl4es_TexAdjust_%d;\n", tex_precision, i);
             strcat(buff, tmp);
         }
     }
@@ -837,6 +843,8 @@ const char* const* fpe_FragmentShader(shaderconv_need_t* need, fpe_state_t *stat
     int texturing = 0;
     char buff[1024];
     const char* fogp = hardext.highp?"highp":"mediump";
+    // Large atlases need more than mediump to distinguish neighboring texels.
+    const char* tex_precision = hardext.highp ? "highp" : "mediump";
 
 
     strcpy(shad, fpeshader_signature);
@@ -908,7 +916,7 @@ const char* const* fpe_FragmentShader(shaderconv_need_t* need, fpe_state_t *stat
         int t = state->texture[i].textype;
         if(point && !pointsprite) t=0;
         if(t) {
-            sprintf(buff, "varying %s _gl4es_TexCoord_%d;\n", texvecsize[t-1], i);
+            sprintf(buff, "varying %s %s _gl4es_TexCoord_%d;\n", tex_precision, texvecsize[t-1], i);
             ShadAppend(buff);
             sprintf(buff, "uniform %s _gl4es_TexSampler_%d;\n", texsampler[t-1], i);
             ShadAppend(buff);
